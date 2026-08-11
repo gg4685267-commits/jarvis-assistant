@@ -1,0 +1,90 @@
+"""Playwright browser session.
+
+Uses a dedicated JARVIS profile directory rather than your everyday Chrome
+profile, so it never fights Chrome for the profile lock and never inherits
+sessions you did not deliberately give it. Log into a site once inside this
+browser and the session persists across runs.
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Optional
+
+logger = logging.getLogger("jarvis.browser.session")
+
+DEFAULT_PROFILE_DIR = Path("data/browser-profile")
+
+
+class BrowserSession:
+    """Owns the browser lifecycle. One instance is shared by all browser tools."""
+
+    def __init__(
+        self,
+        profile_dir: Path = DEFAULT_PROFILE_DIR,
+        headless: bool = False,
+    ):
+        self.profile_dir = Path(profile_dir)
+        self.headless = headless
+        self._context = None
+        self._playwright = None
+        self.logger = logger
+
+    @property
+    def is_open(self) -> bool:
+        return self._context is not None
+
+    async def ensure_open(self):
+        """Start the browser if it is not already running. Returns the context."""
+        if self._context is not None:
+            return self._context
+
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError as e:
+            raise RuntimeError(
+                "playwright is not installed - run: pip install playwright "
+                "&& python -m playwright install chromium"
+            ) from e
+
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        self._playwright = await async_playwright().start()
+
+        try:
+            self._context = await self._playwright.chromium.launch_persistent_context(
+                user_data_dir=str(self.profile_dir.resolve()),
+                headless=self.headless,
+                args=["--no-first-run", "--no-default-browser-check"],
+            )
+        except Exception:
+            await self._playwright.stop()
+            self._playwright = None
+            raise
+
+        self.logger.info(f"Browser started (profile: {self.profile_dir})")
+        return self._context
+
+    async def page(self):
+        """The active page, creating one if the browser has none."""
+        context = await self.ensure_open()
+        pages = [p for p in context.pages if not p.is_closed()]
+        return pages[-1] if pages else await context.new_page()
+
+    async def close(self) -> None:
+        """Shut the browser down. Safe to call when already closed."""
+        if self._context is not None:
+            try:
+                await self._context.close()
+            except Exception as e:
+                self.logger.debug(f"Error closing context: {e}")
+            self._context = None
+
+        if self._playwright is not None:
+            try:
+                await self._playwright.stop()
+            except Exception as e:
+                self.logger.debug(f"Error stopping playwright: {e}")
+            self._playwright = None
+
+        self.logger.info("Browser closed")

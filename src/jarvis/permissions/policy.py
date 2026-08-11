@@ -1,0 +1,181 @@
+"""Permission policy and the emergency stop.
+
+Three ideas, kept separate on purpose:
+
+- **Risk** is a property of a tool (deleting is dangerous no matter who asks).
+- **Permission level** is the user's calibrated tolerance.
+- **Policy** combines them into an approval requirement.
+
+Some actions are non-negotiable. `ALWAYS_CONFIRM_CATEGORIES` cannot be lowered
+by any permission level, and blocked commands are never offered for approval at
+all — the difference between "ask me" and "no".
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+from dataclasses import dataclass
+from enum import Enum
+from typing import Optional
+
+from ..core.types import RiskLevel
+
+logger = logging.getLogger("jarvis.permissions.policy")
+
+
+class ApprovalRequirement(str, Enum):
+    """How much human involvement an action needs."""
+
+    AUTOMATIC = "automatic"  # runs without asking
+    CONFIGURABLE = "configurable"  # depends on permission level
+    EXPLICIT = "explicit"  # always asks, cannot be disabled
+
+
+class PermissionLevel(str, Enum):
+    """The user's calibrated tolerance, chosen during calibration."""
+
+    CAUTIOUS = "cautious"
+    STANDARD = "standard"
+    TRUSTED = "trusted"
+
+
+#: Capabilities that always require explicit approval, at every permission
+#: level. Mirrors the always-confirm list shown during calibration.
+ALWAYS_CONFIRM_CATEGORIES = frozenset(
+    {
+        "file_delete",
+        "send_message",
+        "purchase",
+        "security_settings",
+        "destructive_command",
+        "external_account",
+        "power",
+    }
+)
+
+
+@dataclass(frozen=True)
+class PolicyDecision:
+    """Why an action was allowed, gated, or refused."""
+
+    requirement: ApprovalRequirement
+    reason: str
+    blocked: bool = False
+
+    @property
+    def needs_user(self) -> bool:
+        return self.requirement == ApprovalRequirement.EXPLICIT
+
+
+class PermissionPolicy:
+    """Decides whether an action runs, asks, or is refused outright."""
+
+    def __init__(self, level: PermissionLevel = PermissionLevel.STANDARD):
+        self.level = level
+
+    @classmethod
+    def from_profile(cls, profile) -> "PermissionPolicy":
+        """Build from the calibrated profile, defaulting to standard."""
+        raw = "standard"
+        if profile is not None:
+            raw = str(profile.get("security", "permission_level", "standard"))
+        try:
+            return cls(PermissionLevel(raw.strip().lower()))
+        except ValueError:
+            logger.warning(f"Unknown permission level {raw!r}; using standard")
+            return cls(PermissionLevel.STANDARD)
+
+    def evaluate(
+        self,
+        risk: RiskLevel,
+        capability: Optional[str] = None,
+        always_confirm: bool = False,
+    ) -> PolicyDecision:
+        """Decide what approval an action needs."""
+        if capability in ALWAYS_CONFIRM_CATEGORIES:
+            return PolicyDecision(
+                ApprovalRequirement.EXPLICIT,
+                f"'{capability}' always requires confirmation",
+            )
+
+        if always_confirm:
+            return PolicyDecision(
+                ApprovalRequirement.EXPLICIT, "tool is marked always-confirm"
+            )
+
+        if risk == RiskLevel.CRITICAL:
+            return PolicyDecision(
+                ApprovalRequirement.EXPLICIT, "critical risk"
+            )
+
+        if risk == RiskLevel.HIGH:
+            if self.level == PermissionLevel.TRUSTED:
+                return PolicyDecision(
+                    ApprovalRequirement.AUTOMATIC, "high risk allowed at trusted level"
+                )
+            return PolicyDecision(ApprovalRequirement.EXPLICIT, "high risk")
+
+        if risk == RiskLevel.MEDIUM:
+            if self.level == PermissionLevel.CAUTIOUS:
+                return PolicyDecision(
+                    ApprovalRequirement.EXPLICIT, "medium risk at cautious level"
+                )
+            return PolicyDecision(
+                ApprovalRequirement.AUTOMATIC, "medium risk permitted"
+            )
+
+        if risk == RiskLevel.LOW and self.level == PermissionLevel.CAUTIOUS:
+            return PolicyDecision(
+                ApprovalRequirement.EXPLICIT, "low risk at cautious level"
+            )
+
+        return PolicyDecision(ApprovalRequirement.AUTOMATIC, "safe")
+
+    def requires_approval(
+        self,
+        risk: RiskLevel,
+        capability: Optional[str] = None,
+        always_confirm: bool = False,
+    ) -> bool:
+        return self.evaluate(risk, capability, always_confirm).needs_user
+
+
+class EmergencyStop:
+    """A global halt that every running task checks.
+
+    Thread-safe because it is triggered from a hotkey listener thread while
+    tasks run on the event loop.
+    """
+
+    def __init__(self) -> None:
+        self._engaged = threading.Event()
+        self._reason: Optional[str] = None
+        self.logger = logging.getLogger("jarvis.permissions.estop")
+
+    @property
+    def engaged(self) -> bool:
+        return self._engaged.is_set()
+
+    @property
+    def reason(self) -> Optional[str]:
+        return self._reason
+
+    def engage(self, reason: str = "user requested") -> None:
+        self._reason = reason
+        self._engaged.set()
+        self.logger.critical(f"EMERGENCY STOP engaged: {reason}")
+
+    def reset(self) -> None:
+        self._engaged.clear()
+        self._reason = None
+        self.logger.warning("Emergency stop cleared; actions permitted again")
+
+    def check(self) -> None:
+        """Raise if engaged. Called before every tool execution."""
+        if self.engaged:
+            raise EmergencyStopEngaged(self._reason or "emergency stop engaged")
+
+
+class EmergencyStopEngaged(Exception):
+    """Raised when an action is attempted while the emergency stop is on."""

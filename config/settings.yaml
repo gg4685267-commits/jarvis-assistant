@@ -1,0 +1,64 @@
+# JARVIS Configuration
+
+# LM Studio (Local LLM)
+llm:
+  base_url: http://localhost:1234/v1
+  model: qwen2.5-7b-instruct
+  temperature: 0.7
+  max_tokens: 2048
+  context_window: 8192
+
+# Voice and Audio
+voice:
+  wake_word: jarvis
+  hotkey: shift+j
+  stt_model: gpt-4o-transcribe
+  tts_model: gpt-4o-mini-tts
+  tts_voice: alloy
+  sample_rate: 16000
+
+# Screen Perception
+screen:
+  enabled: true
+  capture_interval_ms: 3000
+  ocr_enabled: false
+  sensitive_keywords:
+    - password
+    - credit
+    - security
+    - token
+
+# Memory
+memory:
+  db_path: ./data/memory.db
+  enable_semantic_search: true
+  max_working_memory_entries: 100
+
+# Orchestrator
+orchestrator:
+  max_parallel_agents: 3
+  max_tool_iterations: 5
+  tool_timeout_seconds: 30
+
+# Permissions & Security
+permissions:
+  confirmation_timeout_seconds: 60
+  require_confirmation_for_high_risk: true
+  audit_log_path: ./logs/audit.log
+
+# Logging
+logging:
+  level: INFO
+  file: ./logs/jarvis.log
+  format: "%(asctime)s [%(name)s] %(levelname)s: %(message)s"
+
+# Agents
+agents:
+  general:
+    enabled: true
+  computer_use:
+    enabled: false
+  coding:
+    enabled: false
+  research:
+    enabled: false

@@ -1,0 +1,425 @@
+"""Provider-independent model layer with task-based routing.
+
+The system never names a vendor. It asks for a *capability* at a *tier* and the
+router picks whatever provider is actually available. That means the same code
+runs on a local 7B, on a cloud model, or on both, and degrades honestly when a
+provider is missing rather than crashing.
+
+Routing policy, given a 6GB GPU:
+- FAST work (intent classification, short answers) prefers local: it is free
+  and a 7B is good enough.
+- DEEP work (multi-step planning over 27 tools) prefers cloud: small local
+  models produce broken plans, and a broken plan is worse than a slow one.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("jarvis.brain.models")
+
+
+class Capability(str, Enum):
+    """What kind of model is needed."""
+
+    TEXT = "text"
+    VISION = "vision"
+    EMBEDDING = "embedding"
+    SPEECH_TO_TEXT = "speech_to_text"
+    TEXT_TO_SPEECH = "text_to_speech"
+
+
+class Tier(str, Enum):
+    """How hard the thinking is."""
+
+    FAST = "fast"  # cheap, low latency, simple judgement
+    DEEP = "deep"  # multi-step reasoning, planning, code
+
+
+@dataclass
+class Message:
+    role: str  # system | user | assistant
+    content: str
+
+
+@dataclass
+class Completion:
+    """A model response, with provenance so the HUD can show what answered."""
+
+    text: str
+    provider: str
+    model: str
+    tier: Tier
+    latency_ms: float = 0.0
+    tokens_in: Optional[int] = None
+    tokens_out: Optional[int] = None
+    tool_calls: List[Dict[str, Any]] = field(default_factory=list)
+
+
+class ModelUnavailable(RuntimeError):
+    """No provider could serve the request."""
+
+
+class Provider(ABC):
+    """One model backend."""
+
+    name: str = ""
+    capabilities: tuple[Capability, ...] = (Capability.TEXT,)
+    #: True when inference happens on this machine
+    local: bool = False
+
+    @abstractmethod
+    async def available(self) -> bool:
+        """Whether this provider can currently be used."""
+
+    @abstractmethod
+    async def complete(
+        self,
+        messages: List[Message],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+    ) -> Completion:
+        """Produce a completion."""
+
+    def supports(self, capability: Capability) -> bool:
+        return capability in self.capabilities
+
+
+class LMStudioProvider(Provider):
+    """Local models served by LM Studio's OpenAI-compatible endpoint."""
+
+    name = "lmstudio"
+    local = True
+    capabilities = (Capability.TEXT,)
+
+    def __init__(
+        self,
+        base_url: str = "http://localhost:1234/v1",
+        model: str = "qwen2.5-7b-instruct",
+    ):
+        self.base_url = base_url
+        self.model = model
+        self._client = None
+
+    def _get_client(self):
+        if self._client is None:
+            from openai import AsyncOpenAI
+
+            self._client = AsyncOpenAI(api_key="not-needed", base_url=self.base_url)
+        return self._client
+
+    async def available(self) -> bool:
+        try:
+            models = await self._get_client().models.list()
+            return bool(models.data)
+        except Exception as e:
+            logger.debug(f"LM Studio unavailable: {e}")
+            return False
+
+    async def complete(
+        self,
+        messages: List[Message],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+    ) -> Completion:
+        import time
+
+        started = time.perf_counter()
+        kwargs: Dict[str, Any] = {
+            "model": self.model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if tools:
+            kwargs["tools"] = tools
+
+        response = await self._get_client().chat.completions.create(**kwargs)
+        message = response.choices[0].message
+
+        calls = []
+        for call in getattr(message, "tool_calls", None) or []:
+            import json
+
+            calls.append(
+                {
+                    "id": call.id,
+                    "name": call.function.name,
+                    "args": json.loads(call.function.arguments or "{}"),
+                }
+            )
+
+        usage = getattr(response, "usage", None)
+        return Completion(
+            text=message.content or "",
+            provider=self.name,
+            model=self.model,
+            tier=Tier.FAST,
+            latency_ms=(time.perf_counter() - started) * 1000,
+            tokens_in=getattr(usage, "prompt_tokens", None),
+            tokens_out=getattr(usage, "completion_tokens", None),
+            tool_calls=calls,
+        )
+
+
+class AnthropicProvider(Provider):
+    """Claude, for planning that a small local model cannot do reliably."""
+
+    name = "anthropic"
+    local = False
+    capabilities = (Capability.TEXT, Capability.VISION)
+
+    def __init__(self, api_key: Optional[str] = None, model: str = "claude-sonnet-5"):
+        self.api_key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
+        self.model = model
+        self._client = None
+
+    def _get_client(self):
+        if self._client is None:
+            from anthropic import AsyncAnthropic
+
+            self._client = AsyncAnthropic(api_key=self.api_key)
+        return self._client
+
+    async def available(self) -> bool:
+        if not self.api_key:
+            return False
+        try:
+            import anthropic  # noqa: F401
+
+            return True
+        except ImportError:
+            logger.debug("anthropic package not installed")
+            return False
+
+    async def complete(
+        self,
+        messages: List[Message],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+    ) -> Completion:
+        import time
+
+        started = time.perf_counter()
+
+        system = "\n\n".join(m.content for m in messages if m.role == "system")
+        turns = [
+            {"role": m.role, "content": m.content}
+            for m in messages
+            if m.role in ("user", "assistant")
+        ]
+
+        kwargs: Dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": turns or [{"role": "user", "content": "continue"}],
+        }
+        if system:
+            kwargs["system"] = system
+
+        response = await self._get_client().messages.create(**kwargs)
+        text = "".join(
+            block.text for block in response.content if getattr(block, "type", "") == "text"
+        )
+
+        return Completion(
+            text=text,
+            provider=self.name,
+            model=self.model,
+            tier=Tier.DEEP,
+            latency_ms=(time.perf_counter() - started) * 1000,
+            tokens_in=response.usage.input_tokens,
+            tokens_out=response.usage.output_tokens,
+        )
+
+
+class OpenAIProvider(Provider):
+    """OpenAI, already used for speech; also usable for planning."""
+
+    name = "openai"
+    local = False
+    capabilities = (
+        Capability.TEXT,
+        Capability.VISION,
+        Capability.EMBEDDING,
+        Capability.SPEECH_TO_TEXT,
+        Capability.TEXT_TO_SPEECH,
+    )
+
+    def __init__(self, api_key: Optional[str] = None, model: str = "gpt-4o"):
+        self.api_key = api_key or os.getenv("OPENAI_API_KEY", "")
+        self.model = model
+        self._client = None
+
+    def _get_client(self):
+        if self._client is None:
+            from openai import AsyncOpenAI
+
+            self._client = AsyncOpenAI(api_key=self.api_key)
+        return self._client
+
+    async def available(self) -> bool:
+        return self.api_key.startswith("sk-")
+
+    async def complete(
+        self,
+        messages: List[Message],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+    ) -> Completion:
+        import time
+
+        started = time.perf_counter()
+        kwargs: Dict[str, Any] = {
+            "model": self.model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if tools:
+            kwargs["tools"] = tools
+
+        response = await self._get_client().chat.completions.create(**kwargs)
+        usage = getattr(response, "usage", None)
+
+        return Completion(
+            text=response.choices[0].message.content or "",
+            provider=self.name,
+            model=self.model,
+            tier=Tier.DEEP,
+            latency_ms=(time.perf_counter() - started) * 1000,
+            tokens_in=getattr(usage, "prompt_tokens", None),
+            tokens_out=getattr(usage, "completion_tokens", None),
+        )
+
+
+class ModelRouter:
+    """Chooses a provider per request and reports what it chose."""
+
+    def __init__(self, providers: Optional[List[Provider]] = None, bus=None):
+        self.providers: List[Provider] = providers or []
+        self.bus = bus
+        self._availability: Dict[str, bool] = {}
+        self.logger = logger
+
+    def register(self, provider: Provider) -> None:
+        self.providers.append(provider)
+
+    async def refresh_availability(self) -> Dict[str, bool]:
+        """Probe every provider. Cached until called again."""
+        for provider in self.providers:
+            try:
+                self._availability[provider.name] = await provider.available()
+            except Exception as e:
+                self.logger.debug(f"{provider.name} probe failed: {e}")
+                self._availability[provider.name] = False
+        return dict(self._availability)
+
+    @property
+    def availability(self) -> Dict[str, bool]:
+        return dict(self._availability)
+
+    def _candidates(self, capability: Capability, tier: Tier) -> List[Provider]:
+        usable = [
+            p
+            for p in self.providers
+            if p.supports(capability) and self._availability.get(p.name, False)
+        ]
+        # Prefer local for fast work, cloud for deep work; fall back either way
+        # rather than failing when the preferred kind is missing.
+        usable.sort(key=lambda p: (not p.local) if tier == Tier.FAST else p.local)
+        return usable
+
+    async def complete(
+        self,
+        messages: List[Message],
+        tier: Tier = Tier.FAST,
+        capability: Capability = Capability.TEXT,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+        purpose: str = "",
+    ) -> Completion:
+        """Route to the best available provider, trying alternatives on failure."""
+        if not self._availability:
+            await self.refresh_availability()
+
+        candidates = self._candidates(capability, tier)
+        if not candidates:
+            raise ModelUnavailable(
+                f"no provider available for {capability.value}/{tier.value}. "
+                f"Checked: {', '.join(p.name for p in self.providers) or 'none registered'}"
+            )
+
+        errors = []
+        for provider in candidates:
+            try:
+                if self.bus is not None:
+                    from ..events.bus import EventType
+
+                    await self.bus.emit(
+                        EventType.MODEL_SELECTED,
+                        {
+                            "provider": provider.name,
+                            "model": provider.model,
+                            "tier": tier.value,
+                            "local": provider.local,
+                            "purpose": purpose,
+                        },
+                        source="model_router",
+                    )
+
+                completion = await provider.complete(
+                    messages, tools, max_tokens, temperature
+                )
+                completion.tier = tier
+                return completion
+
+            except Exception as e:
+                self.logger.warning(f"{provider.name} failed: {e}")
+                errors.append(f"{provider.name}: {e}")
+                self._availability[provider.name] = False
+
+        raise ModelUnavailable(f"every provider failed - {'; '.join(errors)}")
+
+    def describe(self) -> Dict[str, Any]:
+        """Router state for the HUD."""
+        return {
+            "providers": [
+                {
+                    "name": p.name,
+                    "model": getattr(p, "model", ""),
+                    "local": p.local,
+                    "available": self._availability.get(p.name, False),
+                    "capabilities": [c.value for c in p.capabilities],
+                }
+                for p in self.providers
+            ],
+            "any_available": any(self._availability.values()),
+        }
+
+
+def build_default_router(bus=None, config=None) -> ModelRouter:
+    """Router with every provider that could plausibly work here."""
+    router = ModelRouter(bus=bus)
+
+    base_url = "http://localhost:1234/v1"
+    model = "qwen2.5-7b-instruct"
+    if config is not None:
+        lm = config.get_lm_studio_config()
+        base_url, model = lm["base_url"], lm["model"]
+
+    router.register(LMStudioProvider(base_url=base_url, model=model))
+    router.register(AnthropicProvider())
+    router.register(OpenAIProvider())
+    return router

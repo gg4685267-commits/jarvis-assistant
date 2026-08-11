@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jarvis-assistant"
+version = "0.1.0"
+description = "Voice-controlled AI desktop agent with always-on screen perception"
+requires-python = ">=3.12"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+asyncio_mode = "strict"
+# Hardware and browser tests take over the machine or the network, so they are
+# opt-in: `pytest -m hardware`, `pytest -m browser`.
+addopts = "-m 'not hardware and not browser'"
+markers = [
+    "hardware: drives the real mouse, keyboard, and windows",
+    "browser: launches a real browser and uses the network",
+]

@@ -1,0 +1,316 @@
+"""CLI handlers for the action engine."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Optional
+
+from ..calibration import build_engine as build_calibration
+from ..calibration.console import Style
+from ..permissions.confirmation import ConfirmationRequest
+from ..permissions.policy import ALWAYS_CONFIRM_CATEGORIES, PermissionPolicy
+from ..tasks.action_engine import ActionEngine
+from ..tasks.task import StepStatus
+
+#: Tracks the engine for the life of one CLI invocation.
+_engine: Optional[ActionEngine] = None
+
+
+def load_profile(project_root: Path):
+    return build_calibration(project_root).load_profile()
+
+
+def get_engine(project_root: Path, llm=None, include_browser: bool = True):
+    global _engine
+    if _engine is None:
+        _engine = ActionEngine(
+            llm=llm,
+            profile=load_profile(project_root),
+            project_root=project_root,
+            confirmation_handler=console_confirm,
+            include_browser=include_browser,
+        )
+    return _engine
+
+
+def console_confirm(request: ConfirmationRequest) -> bool:
+    """Ask on the terminal. Anything but an explicit yes is a no."""
+    s = Style()
+    print()
+    print(s.alert(f"  {s.g['warn']} APPROVAL NEEDED  ") + s.dim(f"[{request.risk_level.value}]"))
+    print(f"  {request.description}")
+    print(s.dim(f"  tool: {request.tool_name}"))
+    for key, value in list(request.tool_args.items())[:6]:
+        rendered = str(value)
+        if len(rendered) > 120:
+            rendered = rendered[:120] + "..."
+        print(s.dim(f"    {key} = {rendered}"))
+    print()
+
+    try:
+        answer = input("  Type 'yes' to approve, anything else denies > ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+
+    approved = answer in ("yes", "y")
+    print(s.ok("  approved") if approved else s.dim("  denied"))
+    print()
+    return approved
+
+
+# ---- command handlers ------------------------------------------------------
+
+
+async def cmd_tools(args, project_root: Path) -> int:
+    engine = get_engine(project_root)
+    rows = engine.registry.list_tools()
+    s = Style()
+
+    if args.json:
+        print(json.dumps(engine.registry.export_schema(), indent=2))
+        return 0
+
+    if args.category:
+        rows = [r for r in rows if r["category"] == args.category]
+        if not rows:
+            print(f"\n  No tools in category {args.category!r}.")
+            print(f"  Categories: {', '.join(engine.registry.categories)}\n")
+            return 1
+
+    print()
+    print(f"  {s.bold(str(len(rows)))} tools" + (f" in {args.category}" if args.category else ""))
+    print()
+
+    current = None
+    for row in rows:
+        if row["category"] != current:
+            current = row["category"]
+            print(f"  {s.bold(current.upper())}")
+        marker = s.warn(" [approval]") if row["confirms"] else ""
+        print(f"    {row['name']:<22} {s.dim(row['risk']):<18}{marker}")
+        print(s.dim(f"      {row['description'][:100]}"))
+    print()
+    return 0
+
+
+async def cmd_execute(args, project_root: Path) -> int:
+    from ..config import Config
+    from ..llm.client import LMStudioClient
+
+    s = Style()
+    config = Config(
+        env_file=str(project_root / ".env"),
+        config_file=str(project_root / "config" / "settings.yaml"),
+    )
+    lm = config.get_lm_studio_config()
+    llm = LMStudioClient(base_url=lm["base_url"], model=lm["model"])
+
+    if not await llm.health_check():
+        print(f"\n  LM Studio is not reachable at {lm['base_url']}.")
+        print("  Start it, load a model, and enable the local server.\n")
+        return 2
+
+    engine = get_engine(project_root, llm=llm)
+
+    print()
+    print(f"  {s.dim('request')}  {args.request}")
+    print(f"  {s.dim('planning...')}")
+
+    task = await engine.execute(args.request)
+
+    print()
+    if task.intent:
+        print(f"  {s.bold('intent')}   {task.intent}")
+    if task.steps:
+        print(f"  {s.bold('plan')}     {len(task.steps)} steps")
+        print()
+        for step in task.steps:
+            icon = {
+                StepStatus.SUCCEEDED: s.ok("ok "),
+                StepStatus.FAILED: s.alert("XX "),
+                StepStatus.DENIED: s.warn("no "),
+                StepStatus.SKIPPED: s.dim(".. "),
+                StepStatus.PENDING: s.dim(".. "),
+                StepStatus.RUNNING: s.dim(">> "),
+            }[step.status]
+            print(f"    {icon}{step.intent}  {s.dim(f'[{step.tool}]')}")
+            if step.result and step.result.observation:
+                print(s.dim(f"        {step.result.observation}"))
+            if step.result and step.result.error:
+                print(s.alert(f"        {step.result.error}"))
+            if step.verification:
+                print(s.dim(f"        verified: {step.verification}"))
+
+    print()
+    succeeded = sum(1 for x in task.steps if x.ok)
+    if task.status.value == "succeeded":
+        print(f"  {s.ok('Done.')} {succeeded}/{len(task.steps)} steps verified.")
+    else:
+        print(f"  {s.alert(task.status.value.upper())}: {task.error or 'see steps above'}")
+        print(s.dim(f"  {succeeded}/{len(task.steps)} steps completed before stopping."))
+    print(s.dim(f"  task {task.id}"))
+    print()
+
+    await engine.close()
+    return 0 if task.status.value == "succeeded" else 1
+
+
+async def cmd_task_status(args, project_root: Path) -> int:
+    engine = get_engine(project_root)
+    s = Style()
+
+    if args.task_id:
+        task = engine.engine.get(args.task_id)
+        if task is None:
+            print(f"\n  No task {args.task_id}.\n")
+            return 1
+        print()
+        print(task.report())
+        print()
+        return 0
+
+    active = engine.engine.active()
+    print()
+    if not active:
+        print("  No running tasks.")
+        print(s.dim("  Tasks are tracked per session; a finished CLI run does not persist them."))
+        print()
+        return 0
+
+    for task in active:
+        current = task.current_step
+        print(f"  {task.id}  {task.status.value}  {task.request[:50]}")
+        if current:
+            print(s.dim(f"      on: {current.describe()}"))
+    print()
+    return 0
+
+
+async def cmd_task_cancel(args, project_root: Path) -> int:
+    engine = get_engine(project_root)
+
+    if args.task_id:
+        cancelled = engine.engine.cancel(args.task_id)
+        print(
+            f"\n  {'Cancelled ' + args.task_id if cancelled else 'No running task ' + args.task_id}.\n"
+        )
+        return 0 if cancelled else 1
+
+    count = engine.engine.cancel_all()
+    print(f"\n  Cancelled {count} running task(s).\n")
+    return 0
+
+
+async def cmd_approve(args, project_root: Path) -> int:
+    return _decide(project_root, args.request_id, approve=True)
+
+
+async def cmd_deny(args, project_root: Path) -> int:
+    return _decide(project_root, args.request_id, approve=False)
+
+
+def _decide(project_root: Path, request_id: Optional[str], approve: bool) -> int:
+    engine = get_engine(project_root)
+    pending = engine.pending_approvals()
+
+    if not pending:
+        print("\n  Nothing is waiting for approval.")
+        print(
+            "  Approvals appear while a task is running; in the CLI they are "
+            "answered inline at the prompt.\n"
+        )
+        return 1
+
+    target = None
+    if request_id:
+        target = engine.permissions.get_request(request_id)
+        if target is None:
+            print(f"\n  No pending request {request_id}.\n")
+            return 1
+    elif len(pending) == 1:
+        target = pending[0]
+    else:
+        print("\n  Several requests are pending; name one:")
+        for request in pending:
+            print(f"    {request.id}  {request.tool_name}  {request.description[:50]}")
+        print()
+        return 1
+
+    ok = engine.permissions.approve(target.id) if approve else engine.permissions.deny(target.id)
+    print(f"\n  {'Approved' if approve else 'Denied'} {target.tool_name}.\n")
+    return 0 if ok else 1
+
+
+async def cmd_permissions(args, project_root: Path) -> int:
+    s = Style()
+    profile = load_profile(project_root)
+    policy = PermissionPolicy.from_profile(profile)
+    engine = get_engine(project_root)
+
+    print()
+    print(f"  {s.bold('Permission level')}  {policy.level.value}")
+    if profile is None:
+        print(s.dim("  (uncalibrated - using the standard default)"))
+    print()
+
+    print(f"  {s.bold('Always requires your approval')}")
+    for capability in sorted(ALWAYS_CONFIRM_CATEGORIES):
+        print(s.dim(f"    {capability.replace('_', ' ')}"))
+    print()
+
+    gated = [r for r in engine.registry.list_tools() if r["confirms"]]
+    print(f"  {s.bold('Tools that will stop and ask')}  ({len(gated)})")
+    for row in gated:
+        print(s.dim(f"    {row['name']:<22} {row['risk']}"))
+    print()
+
+    if engine.estop.engaged:
+        print(s.alert(f"  EMERGENCY STOP ENGAGED: {engine.estop.reason}"))
+        print(s.dim("  Clear it with: jarvis emergency-stop --clear"))
+        print()
+    return 0
+
+
+async def cmd_emergency_stop(args, project_root: Path) -> int:
+    engine = get_engine(project_root)
+    s = Style()
+
+    if args.clear:
+        engine.resume()
+        print(f"\n  {s.ok('Emergency stop cleared.')} Actions are permitted again.\n")
+        return 0
+
+    cancelled = engine.emergency_stop(args.reason or "user requested")
+    print()
+    print(s.alert("  EMERGENCY STOP ENGAGED"))
+    print(f"  Cancelled {cancelled} running task(s). All actions are now refused.")
+    print(s.dim("  Clear with: jarvis emergency-stop --clear"))
+    print()
+    return 0
+
+
+async def cmd_audit(args, project_root: Path) -> int:
+    engine = get_engine(project_root)
+    entries = engine.audit.tail(args.limit)
+    s = Style()
+
+    print()
+    if not entries:
+        print(f"  No audit entries yet ({engine.audit.path}).\n")
+        return 0
+
+    print(f"  {s.bold(str(len(entries)))} most recent entries")
+    print()
+    for entry in entries:
+        stamp = entry.get("ts", "")[-8:]
+        event = entry.get("event", "")
+        tool = entry.get("tool") or ""
+        status = entry.get("status") or ""
+        colour = s.alert if status in ("failed", "blocked", "denied") else s.dim
+        print(f"  {s.dim(stamp)}  {event:<18} {tool:<20} {colour(status)}")
+        if entry.get("detail"):
+            print(s.dim(f"        {entry['detail'][:90]}"))
+    print()
+    return 0

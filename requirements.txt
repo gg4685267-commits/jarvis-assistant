@@ -1,0 +1,26 @@
+# JARVIS dependencies
+
+# LLM & speech
+openai>=1.3.0
+pydantic>=2.0
+
+# Audio capture / playback / VAD
+sounddevice>=0.4.6
+soundfile>=0.12.0
+numpy>=1.24.0
+pysilero-vad>=2.0
+
+# Screen perception
+mss>=9.0.1
+
+# Desktop control
+pynput>=1.7.6
+pygetwindow>=0.0.9
+
+# Config
+python-dotenv>=1.0.0
+pyyaml>=6.0
+
+# Testing
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
