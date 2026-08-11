@@ -1,5 +1,31 @@
 # Where things stand
 
+## Push to GitHub (2 commands, ~1 min)
+
+Everything is **committed locally** on branch `master`. `gh` is installed but
+needs a browser login, which has to be done by you. In Claude Code, prefix with
+`!` to run it here:
+
+```
+! gh auth login
+```
+
+Pick: GitHub.com → HTTPS → login with a web browser.
+
+Then create the **private** repo and push:
+
+```
+! cd "C:\Users\Gautam Garg\jarvis-assistant" && gh repo create jarvis-assistant --private --source=. --push
+```
+
+`--private` is what keeps it private. Verify afterwards with
+`gh repo view jarvis-assistant --json visibility`.
+
+**Safe to push** — verified before committing: no `.env`, no `data/` (your
+profile, browser logins), no `logs/` (audit trail), no `.venv`. Only
+`.env.example` with placeholder values.
+
+
 Stopped mid-Milestone 3 (the JARVIS architectural upgrade). Everything below is
 saved and the repo is in a working state — **164 tests pass**, nothing is
 half-broken.
