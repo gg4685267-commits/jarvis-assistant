@@ -65,6 +65,25 @@ class ModelUnavailable(RuntimeError):
     """No provider could serve the request."""
 
 
+class Status(str, Enum):
+    """Why a provider can or cannot be used, distinguished precisely.
+
+    "Not working" is four different problems with four different fixes, and
+    collapsing them into a boolean is what makes a local setup frustrating to
+    debug. A server that is up but serving only an embedding model is not
+    "unavailable"; it is UNSUPPORTED, and the fix is to load a chat model.
+    """
+
+    AVAILABLE = "available"          # ready to serve requests
+    UNAVAILABLE = "unavailable"      # nothing listening / cannot connect
+    MISCONFIGURED = "misconfigured"  # reachable but no usable credentials
+    UNSUPPORTED = "unsupported"      # reachable, but cannot do what is asked
+
+    @property
+    def usable(self) -> bool:
+        return self is Status.AVAILABLE
+
+
 class Provider(ABC):
     """One model backend."""
 
@@ -73,9 +92,16 @@ class Provider(ABC):
     #: True when inference happens on this machine
     local: bool = False
 
+    #: Set by status() so callers can explain a failure, not just report one.
+    detail: str = ""
+
     @abstractmethod
     async def available(self) -> bool:
         """Whether this provider can currently be used."""
+
+    async def status(self) -> "Status":
+        """Precise reason this provider is or is not usable."""
+        return Status.AVAILABLE if await self.available() else Status.UNAVAILABLE
 
     @abstractmethod
     async def complete(
@@ -84,6 +110,7 @@ class Provider(ABC):
         tools: Optional[List[Dict[str, Any]]] = None,
         max_tokens: int = 2048,
         temperature: float = 0.3,
+        **options: Any,
     ) -> Completion:
         """Produce a completion."""
 
@@ -115,12 +142,36 @@ class LMStudioProvider(Provider):
         return self._client
 
     async def available(self) -> bool:
+        return (await self.status()) is Status.AVAILABLE
+
+    async def status(self) -> Status:
+        """Distinguish "server down" from "server up, but no chat model".
+
+        An embedding-only server answers /v1/models happily and then fails
+        every completion, so capability is checked here rather than discovered
+        at the first real request.
+        """
         try:
-            models = await self._get_client().models.list()
-            return bool(models.data)
+            served = [m.id for m in (await self._get_client().models.list()).data]
         except Exception as e:
-            logger.debug(f"LM Studio unavailable: {e}")
-            return False
+            self.detail = f"no server at {self.base_url} ({type(e).__name__})"
+            return Status.UNAVAILABLE
+
+        chat = [m for m in served if "embed" not in m.lower()]
+        if not chat:
+            self.detail = (
+                f"server up, but only embedding models loaded ({', '.join(served) or 'none'}); "
+                "load a chat model"
+            )
+            return Status.UNSUPPORTED
+
+        # Follow whatever is actually loaded rather than a stale config name.
+        if self.model not in chat:
+            self.detail = f"configured model not loaded; using {chat[0]}"
+            self.model = chat[0]
+        else:
+            self.detail = f"serving {self.model}"
+        return Status.AVAILABLE
 
     async def complete(
         self,
@@ -128,6 +179,7 @@ class LMStudioProvider(Provider):
         tools: Optional[List[Dict[str, Any]]] = None,
         max_tokens: int = 2048,
         temperature: float = 0.3,
+        response_format: Optional[Dict[str, Any]] = None,
     ) -> Completion:
         import time
 
@@ -140,6 +192,10 @@ class LMStudioProvider(Provider):
         }
         if tools:
             kwargs["tools"] = tools
+        # Constrained decoding beats parsing hope: a schema makes malformed
+        # output impossible rather than merely recoverable.
+        if response_format:
+            kwargs["response_format"] = response_format
 
         response = await self._get_client().chat.completions.create(**kwargs)
         message = response.choices[0].message
@@ -189,15 +245,19 @@ class AnthropicProvider(Provider):
         return self._client
 
     async def available(self) -> bool:
+        return (await self.status()) is Status.AVAILABLE
+
+    async def status(self) -> Status:
         if not self.api_key:
-            return False
+            self.detail = "ANTHROPIC_API_KEY is not set"
+            return Status.MISCONFIGURED
         try:
             import anthropic  # noqa: F401
-
-            return True
         except ImportError:
-            logger.debug("anthropic package not installed")
-            return False
+            self.detail = "the anthropic package is not installed"
+            return Status.UNSUPPORTED
+        self.detail = f"key present, model {self.model}"
+        return Status.AVAILABLE
 
     async def complete(
         self,
@@ -268,7 +328,17 @@ class OpenAIProvider(Provider):
         return self._client
 
     async def available(self) -> bool:
-        return self.api_key.startswith("sk-")
+        return (await self.status()) is Status.AVAILABLE
+
+    async def status(self) -> Status:
+        if not self.api_key:
+            self.detail = "OPENAI_API_KEY is not set"
+            return Status.MISCONFIGURED
+        if not self.api_key.startswith("sk-"):
+            self.detail = "OPENAI_API_KEY does not look like a key"
+            return Status.MISCONFIGURED
+        self.detail = f"key present, model {self.model}"
+        return Status.AVAILABLE
 
     async def complete(
         self,
@@ -310,6 +380,7 @@ class ModelRouter:
         self.providers: List[Provider] = providers or []
         self.bus = bus
         self._availability: Dict[str, bool] = {}
+        self._status: Dict[str, Status] = {}
         self.logger = logger
 
     def register(self, provider: Provider) -> None:
@@ -319,10 +390,12 @@ class ModelRouter:
         """Probe every provider. Cached until called again."""
         for provider in self.providers:
             try:
-                self._availability[provider.name] = await provider.available()
+                state = await provider.status()
             except Exception as e:
                 self.logger.debug(f"{provider.name} probe failed: {e}")
-                self._availability[provider.name] = False
+                provider.detail, state = f"probe raised {type(e).__name__}", Status.UNAVAILABLE
+            self._status[provider.name] = state
+            self._availability[provider.name] = state.usable
         return dict(self._availability)
 
     @property
@@ -349,6 +422,7 @@ class ModelRouter:
         max_tokens: int = 2048,
         temperature: float = 0.3,
         purpose: str = "",
+        **options: Any,
     ) -> Completion:
         """Route to the best available provider, trying alternatives on failure."""
         if not self._availability:
@@ -379,8 +453,8 @@ class ModelRouter:
                         source="model_router",
                     )
 
-                completion = await provider.complete(
-                    messages, tools, max_tokens, temperature
+                completion = await self._call(
+                    provider, messages, tools, max_tokens, temperature, options
                 )
                 completion.tier = tier
                 return completion
@@ -398,6 +472,7 @@ class ModelRouter:
         tools: Optional[List[Dict[str, Any]]] = None,
         tool_choice: str = "auto",
         tier: Tier = Tier.DEEP,
+        **options: Any,
     ) -> Dict[str, Any]:
         """LMStudioClient-compatible interface, so the router is a drop-in.
 
@@ -418,7 +493,7 @@ class ModelRouter:
         ]
 
         completion = await self.complete(
-            converted, tier=tier, tools=tools, purpose="planning"
+            converted, tier=tier, tools=tools, purpose="planning", **options
         )
         return {
             "content": completion.text,
@@ -434,6 +509,23 @@ class ModelRouter:
         availability = await self.refresh_availability()
         return any(availability.values())
 
+    @staticmethod
+    async def _call(provider, messages, tools, max_tokens, temperature, options):
+        """Pass optional kwargs only to providers that accept them.
+
+        Providers are third-party-shaped and evolve independently, so an option
+        one supports must not break another that has never heard of it.
+        """
+        try:
+            return await provider.complete(
+                messages, tools, max_tokens, temperature, **options
+            )
+        except TypeError as e:
+            if options and "unexpected keyword" in str(e):
+                logger.debug(f"{provider.name} ignores {list(options)}")
+                return await provider.complete(messages, tools, max_tokens, temperature)
+            raise
+
     def describe(self) -> Dict[str, Any]:
         """Router state for the HUD."""
         return {
@@ -443,6 +535,8 @@ class ModelRouter:
                     "model": getattr(p, "model", ""),
                     "local": p.local,
                     "available": self._availability.get(p.name, False),
+                    "status": self._status.get(p.name, Status.UNAVAILABLE).value,
+                    "detail": p.detail,
                     "capabilities": [c.value for c in p.capabilities],
                 }
                 for p in self.providers

@@ -15,6 +15,7 @@ If the user rejected screen watching during calibration, this never captures.
 
 from __future__ import annotations
 
+import asyncio
 import getpass
 import logging
 import platform
@@ -43,6 +44,9 @@ class Context:
     recent_events: List[Dict[str, Any]] = field(default_factory=list)
     relevant_memories: List[Dict[str, Any]] = field(default_factory=list)
     conversation: List[str] = field(default_factory=list)
+    #: Real paths on this machine. Without these a model invents
+    #: "C:\Users\CurrentUser\Desktop" and every file step fails.
+    paths: Dict[str, str] = field(default_factory=dict)
     unavailable: List[str] = field(default_factory=list)
 
     @property
@@ -73,6 +77,7 @@ class Context:
             "recent_events": self.recent_events,
             "relevant_memories": self.relevant_memories,
             "conversation": self.conversation,
+            "paths": self.paths,
             "unavailable": self.unavailable,
         }
 
@@ -87,6 +92,10 @@ class Context:
             lines.append(
                 f"Machine: {self.device.get('hostname', '?')} "
                 f"({self.device.get('os', '?')})"
+            )
+        if self.paths:
+            lines.append(
+                "Paths: " + ", ".join(f"{k}={v}" for k, v in self.paths.items())
             )
         if self.active_window:
             lines.append(f"Active window: {self.active_window}")
@@ -200,6 +209,16 @@ class ContextEngine:
                 "os": f"{platform.system()} {platform.release()}",
                 "python": platform.python_version(),
             }
+            home = Path.home()
+            context.paths = {
+                name: str(path)
+                for name, path in (
+                    ("home", home), ("desktop", home / "Desktop"),
+                    ("documents", home / "Documents"), ("downloads", home / "Downloads"),
+                    ("cwd", Path.cwd()),
+                )
+                if name in ("home", "cwd") or path.is_dir()
+            }
         except Exception as e:
             self.logger.debug(f"identity collection failed: {e}")
             context.unavailable.append("identity")
@@ -228,7 +247,16 @@ class ContextEngine:
         if self.memory is None or not request:
             return
         try:
-            memories = await self.memory.recall(request, limit=5)
+            # Two targeted recalls rather than one broad one: "how is this
+            # normally done" and "what went wrong last time" drive planning far
+            # more than a generic similarity sweep, and asking for them by type
+            # keeps both in the prompt instead of letting episodic noise crowd
+            # them out of a single top-5.
+            procedural, general = await asyncio.gather(
+                self.memory.recall(request, limit=2, entry_type="procedural"),
+                self.memory.recall(request, limit=3),
+            )
+            seen: set = set()
             context.relevant_memories = [
                 {
                     "content": m.content,
@@ -236,7 +264,8 @@ class ContextEngine:
                     "score": round(m.relevance_score, 3),
                     "when": m.created_at.isoformat(),
                 }
-                for m in memories
+                for m in [*procedural, *general]
+                if not (m.id in seen or seen.add(m.id))
             ]
         except Exception as e:
             self.logger.debug(f"memory recall failed: {e}")

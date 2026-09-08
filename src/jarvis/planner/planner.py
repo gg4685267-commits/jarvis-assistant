@@ -20,25 +20,51 @@ logger = logging.getLogger("jarvis.planner")
 
 MAX_STEPS = 12
 
-PLANNER_SYSTEM_PROMPT = """You are the planning component of a desktop assistant.
+#: Constrained-decoding schema. Mirrors the prompt so the two cannot drift.
+PLAN_SCHEMA = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "plan",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "intent": {"type": "string"},
+                "steps": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "intent": {"type": "string"},
+                            "tool": {"type": "string"},
+                            "args": {"type": "object"},
+                            "expectation": {"type": "string"},
+                        },
+                        "required": ["intent", "tool", "args", "expectation"],
+                    },
+                },
+            },
+            "required": ["intent", "steps"],
+        },
+    },
+}
 
-Break the user's request into concrete steps, each using exactly one available tool.
+#: Never pruned from the catalog: cheap, safe, and needed by most recoveries.
+ESSENTIAL_TOOLS = frozenset(
+    {"search_files", "read_file", "list_windows", "get_active_window"}
+)
+
+PLANNER_SYSTEM_PROMPT = """Plan a desktop task as tool calls.
 
 Rules:
-- Use ONLY tools from the provided list. Never invent a tool name.
-- Prefer the fewest steps that genuinely accomplish the request.
-- Focus a window before typing into it.
-- To interact with a web page, prefer browser tools over mouse coordinates.
-- For each step, state what should be true afterwards in "expectation".
+- Use ONLY the listed tools. Never invent a name or an argument.
+- Fewest steps that actually work. No step "just to check".
+- Use the real paths given in context; never guess a username or path.
+- Focus a window before typing into it. Prefer browser tools over coordinates.
+- "expectation" states what must be TRUE afterwards; it is verified.
 
-Respond with JSON only, in exactly this shape:
-{
-  "intent": "one sentence describing what the user wants",
-  "steps": [
-    {"intent": "human readable step", "tool": "tool_name",
-     "args": {...}, "expectation": "what should be true after"}
-  ]
-}"""
+JSON only:
+{"intent":"what the user wants","steps":[{"intent":"...","tool":"...","args":{},"expectation":"..."}]}"""
 
 
 class PlanError(Exception):
@@ -58,23 +84,106 @@ def extract_json(text: str) -> Dict[str, Any]:
     except json.JSONDecodeError:
         pass
 
-    start, end = candidate.find("{"), candidate.rfind("}")
-    if start == -1 or end <= start:
+    body = first_object(candidate)
+    if body is None:
         raise PlanError("planner response contained no JSON object")
 
     try:
-        return json.loads(candidate[start : end + 1])
+        return json.loads(body)
+    except json.JSONDecodeError:
+        pass
+
+    try:
+        return json.loads(repair_json(body))
     except json.JSONDecodeError as e:
         raise PlanError(f"planner produced invalid JSON: {e}")
+
+
+def first_object(text: str) -> Optional[str]:
+    """Return the first balanced JSON object in `text`.
+
+    Slicing from the first "{" to the *last* "}" is the obvious approach and is
+    wrong: small models routinely emit a correct plan and then keep talking
+    ("The task is complete. The system is ready...") — sometimes for thousands
+    of characters — and any stray brace in that epilogue corrupts the slice.
+    Matching braces properly takes the plan and ignores whatever follows.
+
+    Braces inside string literals are skipped, so a Windows path or a message
+    containing "{" cannot end the object early.
+    """
+    start = text.find("{")
+    if start == -1:
+        return None
+
+    depth, in_string, escaped = 0, False, False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start : index + 1]
+    # Unbalanced: hand back the remainder so the repair path can try.
+    return text[start:]
+
+
+#: A lone backslash that is not the start of a valid JSON escape. Windows paths
+#: are the usual culprit: models write "C:\Users\x", which is not legal JSON.
+_LONE_BACKSLASH = re.compile(r'\\(?!["\\/bfnrtu])')
+_TRAILING_COMMA = re.compile(r",(\s*[}\]])")
+
+
+def repair_json(text: str) -> str:
+    """Fix the JSON mistakes models reliably make, without altering meaning.
+
+    Only two, both purely syntactic: lone backslashes inside strings (Windows
+    paths) and trailing commas. Anything more aggressive risks silently
+    changing a plan, which is worse than rejecting it.
+
+    `\\n` is treated as a path separator, not a newline. That is the right call
+    *here specifically*: this function only runs after strict parsing already
+    failed, and in text a parser rejected, "C:\\notes.txt" is overwhelmingly a
+    Windows path rather than an intentional line break. Valid JSON never
+    reaches this code.
+    """
+    out, in_string, index = [], False, 0
+    while index < len(text):
+        char = text[index]
+        if in_string and char == "\\":
+            following = text[index + 1] if index + 1 < len(text) else ""
+            keep = following in '"\\/u'
+            out.append(char + following if keep else "\\\\")
+            index += 2 if keep else 1
+            continue
+        if char == '"':
+            in_string = not in_string
+        out.append(char)
+        index += 1
+    return _TRAILING_COMMA.sub(r"\1", "".join(out))
 
 
 class Planner:
     """Builds plans with the LLM, validated against the registry."""
 
-    def __init__(self, llm, registry: ToolRegistry, max_steps: int = MAX_STEPS):
+    def __init__(self, llm, registry: ToolRegistry, max_steps: int = MAX_STEPS,
+                 max_tools: int = 14):
         self.llm = llm
         self.registry = registry
         self.max_steps = max_steps
+        #: Sending 27 full schemas costs tokens on every plan and buries the
+        #: few that matter. Only the plausibly relevant ones are offered.
+        self.max_tools = max_tools
         self.logger = logger
 
     async def plan(
@@ -87,7 +196,7 @@ class Planner:
         messages = [
             ConversationMessage(
                 role=ConversationRole.SYSTEM,
-                content=f"{PLANNER_SYSTEM_PROMPT}\n\n{self._tool_catalog()}",
+                content=f"{PLANNER_SYSTEM_PROMPT}\n\n{self._tool_catalog(request)}",
             )
         ]
         if context:
@@ -100,7 +209,7 @@ class Planner:
             ConversationMessage(role=ConversationRole.USER, content=request)
         )
 
-        response = await self.llm.chat_completion(messages)
+        response = await self._ask(messages)
         payload = extract_json(response.get("content", ""))
         return self._build_steps(payload)
 
@@ -145,21 +254,66 @@ class Planner:
 
         return intent, steps
 
-    def _tool_catalog(self) -> str:
-        """Compact tool listing for the prompt."""
-        lines = ["Available tools:"]
-        for row in self.registry.list_tools():
-            flag = " [needs approval]" if row["confirms"] else ""
-            lines.append(f"- {row['name']}: {row['description']}{flag}")
+    async def _ask(self, messages) -> Dict[str, Any]:
+        """Request a plan, preferring schema-constrained decoding.
 
-            tool = self.registry.get_tool(row["name"])
-            properties = (tool.parameters or {}).get("properties", {})
-            if properties:
-                required = set((tool.parameters or {}).get("required", []))
-                params = ", ".join(
-                    f"{name}{'*' if name in required else ''}"
-                    for name in properties
-                )
-                lines.append(f"    args: {params}")
-        lines.append("(* = required)")
+        A client that does not understand response_format (or a server that
+        rejects it) still gets asked; the JSON repair path then covers it.
+        """
+        try:
+            return await self.llm.chat_completion(messages, response_format=PLAN_SCHEMA)
+        except TypeError:
+            return await self.llm.chat_completion(messages)
+        except Exception as e:
+            if "response_format" not in str(e):
+                raise
+            self.logger.debug("provider rejected response_format; asking plainly")
+            return await self.llm.chat_completion(messages)
+
+    def _tool_catalog(self, request: str = "") -> str:
+        """Compact, relevance-ordered tool listing.
+
+        Descriptions are cut to their first sentence and arguments to names
+        only: the model needs to know a tool exists and what it takes, not
+        read its full documentation on every plan.
+        """
+        lines = ["Tools (* = required arg, ! = needs your approval):"]
+        for row in self._relevant(request):
+            schema = (self.registry.get_tool(row["name"]).parameters) or {}
+            required = set(schema.get("required", []))
+            args = ",".join(
+                f"{name}{'*' if name in required else ''}"
+                for name in schema.get("properties", {})
+            )
+            lines.append(
+                f"- {row['name']}({args}){'!' if row['confirms'] else ''}: "
+                f"{row['description'].split('. ')[0][:90]}"
+            )
         return "\n".join(lines)
+
+    def _relevant(self, request: str) -> List[Dict[str, Any]]:
+        """Rank tools against the request, keeping the catalog small but complete.
+
+        Scoring is lexical on purpose: it runs in microseconds with no model
+        call, and a wrong guess only costs a replan, whereas an embedding
+        round-trip would cost latency on every single request.
+        """
+        rows = self.registry.list_tools()
+        if len(rows) <= self.max_tools or not request:
+            return rows
+
+        words = set(re.findall(r"[a-z]{3,}", request.lower()))
+        ranked = sorted(
+            rows,
+            key=lambda row: sum(
+                2 if word in row["name"] else 1
+                for word in words
+                if word in f"{row['name']} {row['description']}".lower()
+            ),
+            reverse=True,
+        )
+        # Keep a floor of safe, universally useful tools so a bad relevance
+        # guess never boxes the planner into a corner.
+        chosen = {row["name"]: row for row in ranked[: self.max_tools]}
+        chosen.update({r["name"]: r for r in rows if r["name"] in ESSENTIAL_TOOLS})
+        return sorted(chosen.values(), key=lambda row: (row["category"], row["name"]))

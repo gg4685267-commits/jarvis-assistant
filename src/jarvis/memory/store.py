@@ -188,10 +188,19 @@ class MemoryStore:
         scored: List[tuple[float, MemoryEntry]] = []
 
         for entry in candidates:
-            if query_vector and entry.embedding:
-                score = cosine(query_vector, entry.embedding)
-            else:
-                score = self._lexical_score(query_tokens, entry.content)
+            # Entries embedded by a previous model have a different width.
+            # Cosine would score those 0.0 and silently hide them, so anything
+            # not comparable falls back to lexical scoring instead of vanishing.
+            comparable = (
+                query_vector
+                and entry.embedding
+                and len(entry.embedding) == len(query_vector)
+            )
+            score = (
+                cosine(query_vector, entry.embedding)
+                if comparable
+                else self._lexical_score(query_tokens, entry.content)
+            )
             if score >= min_score:
                 entry.relevance_score = score
                 scored.append((score, entry))
@@ -299,33 +308,70 @@ class MemoryStore:
             payload=payload,
         )
 
-        await self.store(
-            MemoryEntry(
-                entry_type="task",
-                content=self._task_summary(task),
-                metadata={
-                    "task_id": task.id,
-                    "status": task.status.value,
-                    "tools": [s.tool for s in task.steps],
-                    **(context or {}),
-                },
-                tags=[task.status.value] + [s.tool for s in task.steps],
-            )
-        )
+        for entry in self._extract(task, context):
+            await self.store(entry)
 
-        for step in task.steps:
-            if step.result and step.result.error:
-                await self.store(
-                    MemoryEntry(
-                        entry_type="step_failure",
-                        content=(
-                            f"{step.tool} failed while trying to {step.intent}: "
-                            f"{step.result.error}"
-                        ),
-                        metadata={"task_id": task.id, "tool": step.tool},
-                        tags=["failure", step.tool],
-                    )
+    def _extract(self, task, context: Optional[Dict[str, Any]]) -> List[MemoryEntry]:
+        """Derive the memories worth keeping from one finished task.
+
+        Typed on purpose, because the types are retrieved for different
+        reasons: episodic answers "what happened", procedural answers "how is
+        this normally done", and failures answer "what went wrong last time".
+
+        Noise is dropped rather than stored. A single read-only step that
+        succeeded teaches nothing, and an assistant whose memory fills with
+        `list_windows` recalls nothing useful.
+        """
+        tools = [s.tool for s in task.steps]
+        entries: List[MemoryEntry] = []
+        shared = {"task_id": task.id, "status": task.status.value, **(context or {})}
+
+        if not self._is_noise(task):
+            entries.append(
+                MemoryEntry(
+                    entry_type="episodic",
+                    content=self._task_summary(task),
+                    metadata={**shared, "tools": tools},
+                    tags=[task.status.value, *tools],
                 )
+            )
+
+        # How the task was actually accomplished - the reusable part.
+        if task.status.value == "succeeded" and len(task.steps) > 1:
+            recipe = " then ".join(f"{s.tool}({s.intent})" for s in task.steps)
+            entries.append(
+                MemoryEntry(
+                    entry_type="procedural",
+                    content=f"To {task.intent or task.request}: {recipe}",
+                    metadata={**shared, "tools": tools},
+                    tags=["procedure", *dict.fromkeys(tools)],
+                )
+            )
+
+        entries.extend(
+            MemoryEntry(
+                entry_type="step_failure",
+                content=f"{s.tool} failed while trying to {s.intent}: {s.result.error}",
+                metadata={**shared, "tool": s.tool, "diagnosis": s.diagnosis},
+                tags=["failure", s.tool],
+            )
+            for s in task.steps
+            if s.result and s.result.error
+        )
+        return entries
+
+    #: Read-only tools whose successful use is not worth remembering alone.
+    NOISE_TOOLS = frozenset(
+        {"list_windows", "get_active_window", "list_processes", "read_file", "screenshot"}
+    )
+
+    def _is_noise(self, task) -> bool:
+        """A trivial, read-only, successful task teaches nothing."""
+        return (
+            task.status.value == "succeeded"
+            and len(task.steps) <= 1
+            and all(s.tool in self.NOISE_TOOLS for s in task.steps)
+        )
 
     @staticmethod
     def _task_summary(task) -> str:

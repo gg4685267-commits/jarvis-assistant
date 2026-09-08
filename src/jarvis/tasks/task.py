@@ -50,6 +50,10 @@ class Step:
     attempts: int = 0
     verification: Optional[str] = None
     index: int = 0
+    #: Set once a recovery attempt has been made, bounding it to one per step.
+    recovered: bool = False
+    diagnosis: Optional[str] = None
+    repairs: List[Dict[str, Any]] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:

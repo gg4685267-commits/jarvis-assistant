@@ -140,16 +140,62 @@ class OpenAIEmbedder(Embedder):
         return list(response.data[0].embedding)
 
 
-def build_embedder(prefer_cloud: bool = True) -> Embedder:
+class LMStudioEmbedder(Embedder):
+    """Local embedding model served by LM Studio. Free, private, no key."""
+
+    name = "lmstudio"
+    dimensions = 768
+    local = True
+
+    def __init__(self, base_url: str = "http://localhost:1234/v1", model: str = ""):
+        self.base_url, self.model, self._client = base_url, model, None
+
+    def available(self) -> bool:
+        """True only if the server is up AND actually serves an embedding model."""
+        try:
+            import urllib.request
+
+            with urllib.request.urlopen(f"{self.base_url}/models", timeout=1.5) as response:
+                import json as _json
+
+                served = [m["id"] for m in _json.loads(response.read())["data"]]
+        except Exception as e:
+            logger.debug(f"LM Studio embeddings unreachable: {e}")
+            return False
+
+        self.model = self.model or next(
+            (m for m in served if "embed" in m.lower()), ""
+        )
+        return bool(self.model)
+
+    def _get_client(self):
+        if self._client is None:
+            from openai import AsyncOpenAI
+
+            self._client = AsyncOpenAI(api_key="not-needed", base_url=self.base_url)
+        return self._client
+
+    async def embed(self, text: str) -> List[float]:
+        response = await self._get_client().embeddings.create(
+            model=self.model, input=text or " "
+        )
+        vector = list(response.data[0].embedding)
+        self.dimensions = len(vector)
+        return vector
+
+
+def build_embedder(prefer_cloud: bool = False) -> Embedder:
     """The best embedder that can actually run here.
 
-    Falls back rather than failing: memory that degrades is far better than
-    memory that raises on startup because no API key is set.
+    Order is local-first: a local model costs nothing and keeps memory content
+    on this machine, which matters more for a personal assistant than the last
+    few points of recall quality. Falls back rather than failing, because
+    memory that degrades beats memory that raises on startup.
     """
-    if prefer_cloud:
-        candidate = OpenAIEmbedder()
+    candidates = [LMStudioEmbedder(), OpenAIEmbedder()]
+    for candidate in reversed(candidates) if prefer_cloud else candidates:
         if candidate.available():
-            logger.info("Semantic memory using OpenAI embeddings")
+            logger.info(f"Semantic memory using {candidate.name} embeddings")
             return candidate
 
     logger.info("Semantic memory using the local hashing fallback")

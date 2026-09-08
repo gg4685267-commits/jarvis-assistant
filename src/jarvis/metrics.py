@@ -38,6 +38,8 @@ class Metrics:
     verifications: int = 0
     verification_failures: int = 0
     verification_unverifiable: int = 0
+    recoveries_attempted: int = 0
+    recoveries_succeeded: int = 0
     task_latencies_ms: List[float] = field(default_factory=list)
     tool_latencies_ms: List[float] = field(default_factory=list)
     failures_by_tool: Counter = field(default_factory=Counter)
@@ -76,6 +78,10 @@ class Metrics:
             self.verification_failures += 1
         elif outcome == "unverifiable":
             self.verification_unverifiable += 1
+
+    def record_recovery(self, success: bool) -> None:
+        self.recoveries_attempted += 1
+        self.recoveries_succeeded += int(success)
 
     def record_planner_error(self) -> None:
         self.planner_errors += 1
@@ -126,6 +132,11 @@ class Metrics:
                     self.verification_failures, self.verifications
                 ),
             },
+            "recovery": {
+                "attempted": self.recoveries_attempted,
+                "succeeded": self.recoveries_succeeded,
+                "rate": self._rate(self.recoveries_succeeded, self.recoveries_attempted),
+            },
             "planner": {"errors": self.planner_errors},
             "retries": self.retries,
         }
@@ -152,6 +163,7 @@ class Metrics:
             f"{verify['contradicted']} contradicted, "
             f"{verify['unverifiable']} unverifiable",
             f"Retries     {s['retries']}",
+            f"Recovery    {s['recovery']['succeeded']}/{s['recovery']['attempted']} repaired",
             f"Planner     {s['planner']['errors']} errors",
         ]
         if tasks["latency_p50_ms"]:

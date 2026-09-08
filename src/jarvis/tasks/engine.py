@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from ..permissions.audit import AuditLog
 from ..tools.base import ExecutionStatus, ToolContext
 from ..tools.runner import ToolRunner
 from ..verification.verifier import Verifier, VerificationOutcome
+from .recovery import RecoveryPlanner
 from .task import Step, StepStatus, Task, TaskStatus
 
 logger = logging.getLogger("jarvis.tasks.engine")
@@ -62,6 +63,13 @@ class TaskEngine:
         self.store = store
         self.metrics = metrics
         self.context: Optional[Dict[str, Any]] = None
+        #: Destructive tools are never auto-repaired, for the same reason they
+        #: are never auto-retried: the failure may have partially applied.
+        self.recovery = (
+            RecoveryPlanner(runner.registry, never_repair=NEVER_RETRY)
+            if getattr(runner, "registry", None) is not None
+            else None
+        )
 
     # ---- telemetry ---------------------------------------------------------
 
@@ -301,6 +309,8 @@ class TaskEngine:
                     )
                     step.status = StepStatus.FAILED
                     if not self._can_retry(step, attempt):
+                        if await self._recover(task, step, ctx, verification):
+                            return
                         return
                     continue
 
@@ -309,12 +319,79 @@ class TaskEngine:
 
             step.status = StepStatus.FAILED
             if not self._can_retry(step, attempt):
+                await self._recover(task, step, ctx)
                 return
 
             await asyncio.sleep(min(0.5 * attempt, 2.0))
             self.logger.info(
                 f"Retrying step {step.index + 1} ({step.tool}), attempt {attempt + 1}"
             )
+
+    async def _recover(self, task: Task, step: Step, ctx, verification=None) -> bool:
+        """Diagnose a failed step and try one alternative route to the goal.
+
+        Bounded to a single recovery attempt per step: an assistant that keeps
+        inventing new approaches to an action you did not watch is worse than
+        one that stops and explains. Repair steps run through the same runner,
+        so nothing here escapes the permission gate.
+        """
+        if self.recovery is None or step.recovered:
+            return False
+
+        step.recovered = True
+        diagnosis = self.recovery.diagnose(step, step.result, verification)
+        step.diagnosis = diagnosis.describe()
+        self.logger.info(f"Step {step.index + 1} diagnosis - {step.diagnosis}")
+        self._audit("step_diagnosed", task, detail=f"{step.tool}: {step.diagnosis}")
+
+        from ..events.bus import EventType, Severity
+
+        await self._emit(
+            EventType.SYSTEM_ALERT,
+            {"stage": "recovery", "tool": step.tool, "kind": diagnosis.kind.value,
+             "reason": diagnosis.reason, "actionable": diagnosis.actionable},
+            task, Severity.WARNING,
+        )
+
+        if not diagnosis.actionable:
+            return False
+
+        args = diagnosis.corrected_args
+        for repair in diagnosis.repair:
+            outcome = await self.runner.execute(repair["tool"], repair["args"], ctx)
+            step.repairs.append(
+                {"tool": repair["tool"], "ok": outcome.ok,
+                 "observation": outcome.observation or outcome.error}
+            )
+            args = self.recovery.adopt(step, repair, outcome) or args
+
+        if not diagnosis.retry_original or args is None:
+            return False
+
+        self.logger.info(f"Retrying {step.tool} with a repaired approach")
+        step.args, step.attempts = args, step.attempts + 1
+        result = await self.runner.execute(step.tool, step.args, ctx)
+        step.result = result
+
+        if not result.ok:
+            step.status = StepStatus.FAILED
+            return False
+
+        recheck = self.verifier.verify(step.tool, step.args, result)
+        step.verification = f"{recheck.outcome.value}: {recheck.detail} (after recovery)"
+        if self.metrics is not None:
+            self.metrics.record_verification(step.tool, recheck)
+            self.metrics.record_recovery(success=not recheck.contradicted)
+
+        step.status = (
+            StepStatus.FAILED if recheck.contradicted else StepStatus.SUCCEEDED
+        )
+        await self._emit(
+            EventType.VERIFICATION_RESULT,
+            {"tool": step.tool, "step": step.index + 1, "outcome": recheck.outcome.value,
+             "detail": recheck.detail, "after_recovery": True}, task,
+        )
+        return step.status == StepStatus.SUCCEEDED
 
     def _can_retry(self, step: Step, attempt: int) -> bool:
         if attempt > self.max_retries:
