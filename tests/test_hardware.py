@@ -133,7 +133,10 @@ async def test_focus_and_type_reaches_the_real_window(runner, notepad):
     await asyncio.sleep(0.5)
 
     clipboard = await runner.execute("clipboard", {"action": "read"})
-    assert marker in clipboard.output, (
+    # Case-insensitive on purpose: modern Notepad autocapitalises the first
+    # letter of a line, so an exact match would fail on the editor's behaviour
+    # rather than on anything type_text got wrong.
+    assert marker.lower() in str(clipboard.output).lower(), (
         f"expected {marker!r} in the document, clipboard held {clipboard.output!r}"
     )
 
