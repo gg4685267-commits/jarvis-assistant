@@ -1,4 +1,8 @@
-"""JARVIS General Agent - Conversational and reasoning agent."""
+"""JARVIS General Agent - Conversational and reasoning agent.
+
+RETIRED: the unified path plans with jarvis.planner and executes via ToolRunner.
+No entry point imports this module; it is kept only for reference.
+"""
 
 from typing import Any, Dict, List
 

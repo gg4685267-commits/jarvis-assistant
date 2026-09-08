@@ -1,4 +1,8 @@
-"""JARVIS Orchestrator - Central command router and task execution."""
+"""JARVIS Orchestrator - Central command router and task execution.
+
+RETIRED: superseded by jarvis.tasks.action_engine.ActionEngine.
+No entry point imports this module; it is kept only for reference.
+"""
 
 import asyncio
 import logging

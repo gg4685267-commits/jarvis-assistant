@@ -1,7 +1,24 @@
-"""Integration tests for the orchestrator tool-use loop and permission gate.
+"""RETIRED - Milestone-1 orchestrator tests.
 
-These use a stub LLM so the control flow is verified without LM Studio running.
+The `jarvis.orchestrator.Orchestrator` + `GeneralAgent` path this exercised has
+been superseded by the unified path (ActionEngine -> Planner -> TaskEngine ->
+ToolRunner -> Verifier). Every security property asserted here is covered on the
+live path by tests/test_action_engine.py:
+
+  unregistered tool never executes  -> test_unknown_tool_is_blocked
+  destructive blocked when denied   -> test_dangerous_tool_does_not_run_when_denied
+  fails closed with no handler      -> test_no_approval_handler_fails_closed
+  bounded loop / recorded in memory -> test_retries_are_bounded, test_memory_records_task
+
+Kept as a record of the retired contract, not run.
 """
+
+import pytest
+
+pytest.skip(
+    "Milestone-1 orchestrator retired; superseded by tests/test_action_engine.py",
+    allow_module_level=True,
+)
 
 import pytest
 

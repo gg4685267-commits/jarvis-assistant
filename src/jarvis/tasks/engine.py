@@ -44,6 +44,10 @@ class TaskEngine:
         verifier: Optional[Verifier] = None,
         audit: Optional[AuditLog] = None,
         max_retries: int = 2,
+        bus=None,
+        memory=None,
+        store=None,
+        metrics=None,
     ):
         self.runner = runner
         self.verifier = verifier or Verifier()
@@ -51,6 +55,40 @@ class TaskEngine:
         self.max_retries = max_retries
         self.tasks: Dict[str, Task] = {}
         self.logger = logger
+        #: Optional wiring. Each is independently absent-safe: the engine's
+        #: correctness never depends on telemetry being present.
+        self.bus = bus
+        self.memory = memory
+        self.store = store
+        self.metrics = metrics
+        self.context: Optional[Dict[str, Any]] = None
+
+    # ---- telemetry ---------------------------------------------------------
+
+    async def _emit(self, event_type, payload: Dict[str, Any], task: Task, severity=None) -> None:
+        """Publish to the bus. A telemetry failure never fails a task."""
+        if self.bus is None:
+            return
+        try:
+            from ..events.bus import Severity
+
+            await self.bus.emit(
+                event_type,
+                payload,
+                source="task_engine",
+                severity=severity or Severity.INFO,
+                task_id=task.id,
+            )
+        except Exception as e:
+            self.logger.debug(f"event emit failed: {e}")
+
+    def _snapshot(self, task: Task) -> None:
+        if self.store is None:
+            return
+        try:
+            self.store.save(task, self.context)
+        except Exception as e:
+            self.logger.debug(f"task snapshot failed: {e}")
 
     def get(self, task_id: str) -> Optional[Task]:
         return self.tasks.get(task_id)
@@ -74,9 +112,17 @@ class TaskEngine:
 
     async def run(self, task: Task) -> Task:
         """Execute every step, stopping at the first unrecoverable failure."""
+        from ..events.bus import EventType, Severity
+
         self.tasks[task.id] = task
         task.start()
         self._audit("task_started", task, detail=task.request)
+        self._snapshot(task)
+        await self._emit(
+            EventType.TASK_STARTED,
+            {"request": task.request, "intent": task.intent, "steps": len(task.steps)},
+            task,
+        )
 
         try:
             for step in task.steps:
@@ -84,7 +130,7 @@ class TaskEngine:
                     self._mark_remaining_skipped(task)
                     task.mark_cancelled()
                     self._audit("task_cancelled", task)
-                    return task
+                    return await self._finish(task, EventType.TASK_CANCELLED)
 
                 await self._run_step(task, step)
 
@@ -97,28 +143,74 @@ class TaskEngine:
                     )
                     if task.cancelled:
                         task.mark_cancelled()
-                    else:
-                        detail = step.result.error if step.result else None
-                        task.fail(f"{reason}: {detail}" if detail else reason)
+                        self._audit("task_cancelled", task)
+                        return await self._finish(task, EventType.TASK_CANCELLED)
+
+                    detail = step.result.error if step.result else None
+                    task.fail(f"{reason}: {detail}" if detail else reason)
                     self._audit("task_failed", task, detail=task.error)
-                    return task
+                    return await self._finish(
+                        task, EventType.TASK_FAILED, Severity.ERROR
+                    )
 
             task.succeed()
             self._audit("task_succeeded", task)
-            return task
+            return await self._finish(task, EventType.TASK_COMPLETED)
 
         except asyncio.CancelledError:
             self._mark_remaining_skipped(task)
             task.mark_cancelled()
             self._audit("task_cancelled", task)
+            await self._finish(task, EventType.TASK_CANCELLED)
             raise
         except Exception as e:
             self.logger.exception(f"Task {task.id} crashed")
             task.fail(f"{type(e).__name__}: {e}")
             self._audit("task_failed", task, detail=task.error)
-            return task
+            return await self._finish(task, EventType.TASK_FAILED, Severity.ERROR)
+
+    async def _finish(self, task: Task, event_type, severity=None) -> Task:
+        """Single exit path: persist, record to memory, emit, measure."""
+        self._snapshot(task)
+
+        await self._emit(
+            event_type,
+            {
+                "request": task.request,
+                "status": task.status.value,
+                "error": task.error,
+                "steps_succeeded": sum(1 for s in task.steps if s.ok),
+                "steps_total": len(task.steps),
+                "duration_ms": task.duration_ms,
+            },
+            task,
+            severity,
+        )
+
+        if self.metrics is not None:
+            try:
+                self.metrics.record_task(task)
+            except Exception as e:
+                self.logger.debug(f"metrics failed: {e}")
+
+        if self.memory is not None:
+            try:
+                await self.memory.record_task(task, self.context)
+                from ..events.bus import EventType as _ET
+
+                await self._emit(
+                    _ET.MEMORY_UPDATED,
+                    {"task_id": task.id, "kind": "task"},
+                    task,
+                )
+            except Exception as e:
+                self.logger.warning(f"memory record failed: {e}")
+
+        return task
 
     async def _run_step(self, task: Task, step: Step) -> None:
+        from ..events.bus import EventType, Severity
+
         ctx = ToolContext(task_id=task.id, cancel_event=task.cancel_event)
 
         for attempt in range(1, self.max_retries + 2):
@@ -128,9 +220,41 @@ class TaskEngine:
 
             step.status = StepStatus.RUNNING
             step.attempts = attempt
+            self._snapshot(task)
+
+            await self._emit(
+                EventType.TOOL_STARTED,
+                {
+                    "tool": step.tool,
+                    "step": step.index + 1,
+                    "intent": step.intent,
+                    "attempt": attempt,
+                },
+                task,
+            )
 
             result = await self.runner.execute(step.tool, step.args, ctx)
             step.result = result
+
+            await self._emit(
+                EventType.TOOL_COMPLETED if result.ok else EventType.TOOL_FAILED,
+                {
+                    "tool": step.tool,
+                    "step": step.index + 1,
+                    "status": result.status.value,
+                    "observation": result.observation,
+                    "error": result.error,
+                    "duration_ms": result.duration_ms,
+                },
+                task,
+                None if result.ok else Severity.WARNING,
+            )
+
+            if self.metrics is not None:
+                try:
+                    self.metrics.record_tool(step.tool, result)
+                except Exception as e:
+                    self.logger.debug(f"metrics failed: {e}")
 
             if result.status == ExecutionStatus.CANCELLED or task.cancelled:
                 step.status = StepStatus.SKIPPED
@@ -149,6 +273,25 @@ class TaskEngine:
             if result.ok:
                 verification = self.verifier.verify(step.tool, step.args, result)
                 step.verification = f"{verification.outcome.value}: {verification.detail}"
+
+                await self._emit(
+                    EventType.VERIFICATION_RESULT,
+                    {
+                        "tool": step.tool,
+                        "step": step.index + 1,
+                        "outcome": verification.outcome.value,
+                        "detail": verification.detail,
+                        "expectation": step.expectation,
+                    },
+                    task,
+                    Severity.WARNING if verification.contradicted else None,
+                )
+
+                if self.metrics is not None:
+                    try:
+                        self.metrics.record_verification(step.tool, verification)
+                    except Exception as e:
+                        self.logger.debug(f"metrics failed: {e}")
 
                 if verification.contradicted:
                     # The tool claimed success but reality disagrees. Treat it

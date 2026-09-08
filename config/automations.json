@@ -1,0 +1,46 @@
+{
+  "_comment": [
+    "Automation rules. Each fires a normal tool call or a planned request, so",
+    "everything here passes through the same permission policy, emergency stop,",
+    "verifier and audit log as a request you type yourself. An automation can",
+    "never do something you could not do by asking.",
+    "",
+    "Triggers: time (at 'HH:MM' or every_seconds), file (directory/pattern),",
+    "app (app name, on focus|blur).",
+    "Conditions: between, active_window_contains, weekdays_only, path_matches,",
+    "combined with operator and|or|not.",
+    "Actions: {tool, args} for a direct tool call, or {request} to plan it.",
+    "",
+    "Everything below is disabled by default. Enable what you actually want.",
+    "Inspect with: jarvis automations   /   test with: jarvis automations --run-once"
+  ],
+  "rules": [
+    {
+      "name": "note which windows are open each morning",
+      "enabled": false,
+      "trigger": { "kind": "time", "at": "09:00" },
+      "condition": { "weekdays_only": true },
+      "action": { "tool": "list_windows", "args": {} },
+      "cooldown_seconds": 3600
+    },
+    {
+      "name": "notice new downloads",
+      "enabled": false,
+      "trigger": {
+        "kind": "file",
+        "directory": "~/Downloads",
+        "pattern": "*.pdf"
+      },
+      "action": { "tool": "list_windows", "args": {} },
+      "cooldown_seconds": 120
+    },
+    {
+      "name": "capture context when the editor opens",
+      "enabled": false,
+      "trigger": { "kind": "app", "app": "Visual Studio Code", "on": "focus" },
+      "condition": { "between": ["09:00", "19:00"] },
+      "action": { "tool": "get_active_window", "args": {} },
+      "cooldown_seconds": 900
+    }
+  ]
+}

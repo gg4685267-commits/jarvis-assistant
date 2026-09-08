@@ -314,3 +314,214 @@ async def cmd_audit(args, project_root: Path) -> int:
             print(s.dim(f"        {entry['detail'][:90]}"))
     print()
     return 0
+
+
+# ---- recall, workflows, automation, health ---------------------------------
+
+
+async def cmd_recall(args, project_root: Path) -> int:
+    """what-was-i-doing: reconstruct recent work from recorded state."""
+    engine = get_engine(project_root, include_browser=False)
+    s = Style()
+    report = await engine.what_was_i_doing(hours=args.hours)
+
+    print()
+    print(f"  {s.bold('What you were doing')}  {s.dim(report['window'])}")
+    print()
+    print(f"  {report['summary']}")
+    print()
+
+    if report["recent_tasks"]:
+        print(f"  {s.bold('Recent tasks')}")
+        for task in report["recent_tasks"][:5]:
+            status = str(task.get("status"))
+            print(f"    {s.dim(status):<12} {str(task.get('request'))[:70]}")
+        print()
+
+    if report["files"]:
+        print(f"  {s.bold('Files involved')}")
+        for path in report["files"][:8]:
+            print(s.dim(f"    {path}"))
+        print()
+
+    if report["recent_failures"]:
+        print(f"  {s.bold('Recent problems')}")
+        for failure in report["recent_failures"][:3]:
+            print(s.alert(f"    {failure['content'][:90]}"))
+        print()
+    return 0
+
+
+async def cmd_continue(args, project_root: Path) -> int:
+    """continue: show unfinished work and what resuming would involve."""
+    engine = get_engine(project_root, include_browser=False)
+    s = Style()
+    report = await engine.continue_my_work()
+
+    print()
+    print(f"  {s.bold('Unfinished work')}")
+    print()
+    print(f"  {report['summary']}")
+    print()
+
+    for candidate in report["candidates"][:5]:
+        print(f"  {s.dim(str(candidate['task_id']))}  {str(candidate['request'])[:60]}")
+        print(s.dim(f"      {candidate['status']} - {candidate['when']}"))
+        for step in (candidate.get("remaining_steps") or [])[:4]:
+            intent = str(step.get("intent"))[:50]
+            print(s.dim(f"        next: {step['tool']}  {intent}"))
+    print()
+    if report["resumable"]:
+        print(s.dim("  Resuming re-runs these steps under the same approval rules."))
+        print(s.dim("  Nothing has been executed. Use 'jarvis execute' to act."))
+        print()
+    return 0
+
+
+async def cmd_workflows(args, project_root: Path) -> int:
+    """List learned procedures."""
+    engine = get_engine(project_root, include_browser=False)
+    s = Style()
+    workflows = engine.workflows.all()
+
+    print()
+    if not workflows:
+        print("  No workflows learned yet.")
+        print(s.dim("  A verified successful task is learned automatically."))
+        print()
+        return 0
+
+    print(f"  {s.bold(str(len(workflows)))} learned workflow(s)")
+    print()
+    for workflow in workflows:
+        confidence = f"{workflow.confidence:.0%}"
+        print(f"  {s.dim(workflow.id)}  {workflow.name[:56]}")
+        print(s.dim(f"      {workflow.signature}"))
+        print(
+            s.dim(
+                f"      used {workflow.times_used}x, "
+                f"{workflow.times_succeeded} succeeded ({confidence} confidence)"
+            )
+        )
+        if workflow.variables:
+            print(s.dim(f"      variables: {', '.join(workflow.variables)}"))
+    print()
+    return 0
+
+
+async def cmd_automations(args, project_root: Path) -> int:
+    """Show configured automation rules and their firing history."""
+    from ..automation import AutomationEngine
+
+    engine = get_engine(project_root, include_browser=False)
+    s = Style()
+    automation = AutomationEngine(engine)
+
+    rules = load_automation_rules(project_root)
+    for rule in rules:
+        automation.add(rule)
+
+    print()
+    if not rules:
+        print("  No automation rules configured.")
+        print(s.dim(f"  Add them to {project_root / 'config' / 'automations.json'}"))
+        print()
+        return 0
+
+    print(f"  {s.bold(str(len(rules)))} automation rule(s)")
+    print()
+    for row in automation.status():
+        state = s.ok("enabled") if row["enabled"] else s.dim("disabled")
+        print(f"  {s.dim(row['id'])}  {row['name'][:48]}  {state}")
+        print(s.dim(f"      when {row['trigger']['describe']}"))
+        print(s.dim(f"      if   {row['condition']}"))
+        print(s.dim(f"      do   {row['action']}"))
+        print(s.dim(f"      fired {row['fire_count']}x"))
+    print()
+
+    if args.run_once:
+        print(s.dim("  Evaluating rules once..."))
+        fired = await automation.tick()
+        print(f"  {len(fired)} rule(s) fired.")
+        for record in fired:
+            print(s.dim(f"    {record['rule']}: {record.get('outcome')}"))
+        print()
+    return 0
+
+
+def load_automation_rules(project_root: Path):
+    """Load automation rules from config/automations.json, if present."""
+    from ..automation import (
+        Action,
+        AppTrigger,
+        Condition,
+        FileTrigger,
+        Rule,
+        TimeTrigger,
+    )
+
+    path = project_root / "config" / "automations.json"
+    if not path.is_file():
+        return []
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+
+    builders = {"time": TimeTrigger, "file": FileTrigger, "app": AppTrigger}
+    rules = []
+    for entry in raw.get("rules", []):
+        spec = dict(entry.get("trigger", {}))
+        kind = spec.pop("kind", "time")
+        builder = builders.get(kind)
+        if builder is None:
+            continue
+        condition = entry.get("condition")
+        rules.append(
+            Rule(
+                name=entry.get("name", "unnamed"),
+                trigger=builder(**spec),
+                condition=Condition(**condition) if condition else None,
+                action=Action(**entry.get("action", {})),
+                enabled=entry.get("enabled", True),
+                cooldown_seconds=entry.get("cooldown_seconds", 60),
+            )
+        )
+    return rules
+
+
+async def cmd_health(args, project_root: Path) -> int:
+    """Show execution metrics, memory state, and provider availability."""
+    engine = get_engine(project_root, include_browser=False)
+    s = Style()
+
+    print()
+    print(f"  {s.bold('Execution metrics')}")
+    for line in engine.metrics.render().splitlines():
+        print(f"    {line}")
+    print()
+
+    if engine.memory is not None:
+        print(f"  {s.bold('Memory')}")
+        for key, value in engine.memory.export_state().items():
+            print(s.dim(f"    {key:<22} {value}"))
+        print()
+
+    print(f"  {s.bold('Model providers')}")
+    router = engine.llm
+    if hasattr(router, "refresh_availability"):
+        await router.refresh_availability()
+        for provider in router.describe()["providers"]:
+            mark = s.ok("up") if provider["available"] else s.dim("down")
+            location = "local" if provider["local"] else "cloud"
+            model = s.dim(provider["model"])
+            print(f"    {provider['name']:<12} {location:<6} {mark}  {model}")
+    print()
+
+    interrupted = engine.task_store.interrupted()
+    if interrupted:
+        print(s.warn(f"  {len(interrupted)} task(s) were interrupted mid-flight"))
+        print(s.dim("  See: jarvis continue"))
+        print()
+    return 0

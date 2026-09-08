@@ -392,6 +392,48 @@ class ModelRouter:
 
         raise ModelUnavailable(f"every provider failed - {'; '.join(errors)}")
 
+    async def chat_completion(
+        self,
+        messages: List[Any],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: str = "auto",
+        tier: Tier = Tier.DEEP,
+    ) -> Dict[str, Any]:
+        """LMStudioClient-compatible interface, so the router is a drop-in.
+
+        The planner and any other caller written against the old client keep
+        working while gaining local-first/cloud-fallback routing underneath.
+        Planning is DEEP by default: a small local model produces broken plans,
+        and a broken plan is worse than a slow one.
+        """
+        converted = [
+            m
+            if isinstance(m, Message)
+            else Message(
+                role=getattr(getattr(m, "role", None), "value", None)
+                or str(getattr(m, "role", "user")),
+                content=str(getattr(m, "content", m)),
+            )
+            for m in messages
+        ]
+
+        completion = await self.complete(
+            converted, tier=tier, tools=tools, purpose="planning"
+        )
+        return {
+            "content": completion.text,
+            "finish_reason": "stop",
+            "tool_calls": completion.tool_calls,
+            "provider": completion.provider,
+            "model": completion.model,
+            "latency_ms": completion.latency_ms,
+        }
+
+    async def health_check(self) -> bool:
+        """True when at least one provider can serve a request."""
+        availability = await self.refresh_availability()
+        return any(availability.values())
+
     def describe(self) -> Dict[str, Any]:
         """Router state for the HUD."""
         return {

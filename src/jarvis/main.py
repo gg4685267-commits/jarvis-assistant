@@ -6,20 +6,18 @@ import logging
 import sys
 from pathlib import Path
 
-from .agents.general import GeneralAgent
 from .audio.capture import AudioCapture
+from .brain.models import build_default_router
 from .calibration import build_engine
 from .calibration.console import ConsoleReviewer, enable_utf8_output
+from .commands.actions import console_confirm
 from .config import Config
-from .core.types import AgentType, ConversationRole
+from .events.bus import EventType, get_bus
 from .hotkey.pushtotalk import PushToTalkHotkey
-from .llm.client import LMStudioClient
-from .memory.store import MemoryStore
-from .orchestrator.orchestrator import Orchestrator
-from .permissions.confirmation import PermissionManager
+from .planner.perception.screen import ScreenPerception
 from .speech.stt import SpeechToText
 from .speech.tts import TextToSpeech
-from .tools.registry import ToolRegistry
+from .tasks.action_engine import ActionEngine
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -51,15 +49,13 @@ class JARVIS:
         )
         self.running = False
 
-        self.llm: LMStudioClient | None = None
         self.stt: SpeechToText | None = None
         self.tts: TextToSpeech | None = None
         self.audio: AudioCapture | None = None
-        self.tools: ToolRegistry | None = None
-        self.permissions: PermissionManager | None = None
-        self.memory: MemoryStore | None = None
-        self.orchestrator: Orchestrator | None = None
+        self.actions: ActionEngine | None = None
+        self.perception: ScreenPerception | None = None
         self.hotkey: PushToTalkHotkey | None = None
+        self.bus = get_bus()
 
         self.calibration = build_engine(PROJECT_ROOT)
         self.profile = None
@@ -104,17 +100,17 @@ class JARVIS:
                 self.logger.error("Configuration validation failed (is OPENAI_API_KEY set?)")
                 return False
 
-            lm_config = self.config.get_lm_studio_config()
-            self.llm = LMStudioClient(
-                base_url=lm_config["base_url"],
-                model=lm_config["model"],
-            )
+            # Provider-independent brain: local first, cloud fallback. Any one
+            # working provider is enough, so a missing LM Studio is not fatal.
+            self.llm = build_default_router(bus=self.bus, config=self.config)
             if not await self.llm.health_check():
                 self.logger.error(
-                    f"LM Studio not reachable at {lm_config['base_url']} — "
-                    "start the server and load a model."
+                    "No model provider is reachable. Start LM Studio "
+                    "(Developer -> Start Server) or set ANTHROPIC_API_KEY/"
+                    "OPENAI_API_KEY in .env."
                 )
                 return False
+            self.logger.info(f"Brain providers: {self.llm.describe()}")
 
             openai_key = self.config.get_openai_key()
             voice_config = self.config.get_voice_config()
@@ -139,21 +135,27 @@ class JARVIS:
                 self.logger.error("Microphone unavailable")
                 return False
 
-            memory_config = self.config.get_memory_config()
-            db_path = PROJECT_ROOT / memory_config["db_path"]
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-            self.memory = MemoryStore(db_path=str(db_path))
+            # Screen perception only when calibration permitted it.
+            screen_config = self.config.get_screen_config()
+            if self.preference("environment", "screen_perception", False):
+                self.perception = ScreenPerception(
+                    capture_interval_ms=screen_config.get("capture_interval_ms", 3000),
+                    enabled=True,
+                    ocr_enabled=screen_config.get("ocr_enabled", True),
+                )
 
-            self.permissions = PermissionManager()
-            self.tools = ToolRegistry()
-
-            self.orchestrator = Orchestrator(
-                llm_client=self.llm,
-                tool_registry=self.tools,
-                permission_manager=self.permissions,
-                memory_store=self.memory,
+            # The one execution path: plan -> permission -> tools -> verify.
+            self.actions = ActionEngine(
+                llm=self.llm,
+                profile=self.profile,
+                project_root=PROJECT_ROOT,
+                confirmation_handler=console_confirm,
+                perception=self.perception,
+                bus=self.bus,
             )
-            self.orchestrator.register_agent(GeneralAgent())
+            self.logger.info(
+                f"{len(self.actions.registry.tools)} tools available to voice"
+            )
 
             self.hotkey = PushToTalkHotkey(
                 hotkey_combo=self.preference(
@@ -224,14 +226,17 @@ class JARVIS:
                 self.logger.warning("Transcription failed or returned empty")
                 return
             self.logger.info(f"User: {transcript}")
-
-            task_state = await self.orchestrator.execute_command(
-                transcript, agent_type=AgentType.GENERAL
+            await self.bus.emit(
+                EventType.USER_SPOKE
+                if hasattr(EventType, "USER_SPOKE")
+                else EventType.VOICE_STATE_CHANGED,
+                {"transcript": transcript},
+                source="voice",
             )
 
-            reply = self._final_reply(task_state)
+            reply = await self._respond_to(transcript)
             if not reply:
-                self.logger.warning(f"No reply produced (task {task_state.status.value})")
+                self.logger.warning("No reply produced")
                 return
 
             self.logger.info(f"JARVIS: {reply}")
@@ -243,6 +248,58 @@ class JARVIS:
             self.logger.error(f"Voice interaction failed: {e}", exc_info=True)
         finally:
             self._busy = False
+
+    async def _respond_to(self, transcript: str) -> str | None:
+        """Route a spoken request through the unified execution path.
+
+        Recall questions are answered from recorded state; everything else is
+        planned and executed under the same permission gate the CLI uses. Voice
+        gains no authority the keyboard does not have.
+        """
+        lowered = transcript.lower().strip()
+
+        if any(
+            phrase in lowered
+            for phrase in ("what was i doing", "what did i do", "where was i")
+        ):
+            return (await self.actions.what_was_i_doing())["summary"]
+
+        if any(
+            phrase in lowered
+            for phrase in ("continue my work", "resume my work", "pick up where")
+        ):
+            return (await self.actions.continue_my_work())["summary"]
+
+        task = await self.actions.execute(transcript)
+        return self._spoken_result(task)
+
+    @staticmethod
+    def _spoken_result(task) -> str:
+        """Say what actually happened, never more than was verified."""
+        succeeded = sum(1 for step in task.steps if step.ok)
+
+        if task.status.value == "succeeded":
+            if not task.steps:
+                return task.intent or "Done."
+            done = task.steps[-1].result
+            detail = done.observation if done and done.observation else ""
+            return f"Done. {succeeded} of {len(task.steps)} steps verified. {detail}".strip()
+
+        if task.status.value == "cancelled":
+            return "Cancelled."
+
+        failed = next(
+            (s for s in task.steps if s.status.value in ("failed", "denied")), None
+        )
+        if failed and failed.status.value == "denied":
+            return f"You declined {failed.tool}, so I stopped there."
+        if failed:
+            reason = failed.result.error if failed.result else task.error
+            return (
+                f"I got {succeeded} of {len(task.steps)} steps done, "
+                f"then {failed.tool} failed: {reason}"
+            )
+        return f"I could not do that: {task.error or 'no plan was produced'}"
 
     def _stt_language(self) -> str:
         """Map the calibrated language preference to a transcription hint.

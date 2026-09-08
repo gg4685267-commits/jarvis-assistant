@@ -211,6 +211,27 @@ def _add_action_commands(sub) -> None:
     audit.add_argument("--limit", type=int, default=30)
     audit.set_defaults(func=bind(actions.cmd_audit))
 
+    recall = sub.add_parser(
+        "what-was-i-doing", help="reconstruct what you were working on"
+    )
+    recall.add_argument("--hours", type=int, default=12)
+    recall.set_defaults(func=bind(actions.cmd_recall))
+
+    resume = sub.add_parser("continue", help="show unfinished work")
+    resume.set_defaults(func=bind(actions.cmd_continue))
+
+    workflows = sub.add_parser("workflows", help="list learned procedures")
+    workflows.set_defaults(func=bind(actions.cmd_workflows))
+
+    automations = sub.add_parser("automations", help="show automation rules")
+    automations.add_argument(
+        "--run-once", action="store_true", help="evaluate every rule once now"
+    )
+    automations.set_defaults(func=bind(actions.cmd_automations))
+
+    health = sub.add_parser("health", help="metrics, memory, and providers")
+    health.set_defaults(func=bind(actions.cmd_health))
+
 
 def main(argv=None) -> int:
     enable_utf8_output()

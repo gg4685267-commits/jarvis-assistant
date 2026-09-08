@@ -8,7 +8,7 @@ from typing import Optional
 import mss
 import numpy as np
 
-from ..core.types import ScreenContext
+from ...core.types import ScreenContext
 
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,8 @@ class ScreenPerception:
         self.logger = logging.getLogger("jarvis.perception.screen")
         self.last_context: Optional[ScreenContext] = None
         self._running = False
+        #: Set once when OCR proves unavailable, so we warn a single time.
+        self._ocr_unavailable = False
 
     async def start(self) -> None:
         """Start continuous screen perception."""
@@ -67,21 +69,22 @@ class ScreenPerception:
 
                 screenshot = sct.grab(monitor)
                 screenshot_bytes = getattr(screenshot, "rgb", None)
+                frame_size = (screenshot.width, screenshot.height)
 
-            # Get active window (platform-specific)
             active_window = self._get_active_window()
 
-            # Create context
             context = ScreenContext(
                 screenshot=screenshot_bytes,
                 active_window=active_window,
+                active_window_title=active_window,
                 timestamp=datetime.now(),
             )
 
-            # Perform OCR if enabled
-            if self.ocr_enabled:
+            if self.ocr_available and screenshot_bytes:
                 try:
-                    context.ocr_text = await self._perform_ocr(screenshot_bytes)
+                    context.ocr_text = await self._perform_ocr(
+                        _RawFrame(screenshot_bytes, frame_size)
+                    )
                 except Exception as e:
                     self.logger.debug(f"OCR failed: {e}")
 
@@ -98,19 +101,58 @@ class ScreenPerception:
             self.logger.error(f"Capture error: {e}")
             return self.last_context or ScreenContext()
 
-    async def _perform_ocr(self, screenshot_bytes: Optional[bytes]) -> Optional[str]:
-        """Extract text from screenshot using OCR."""
-        if not screenshot_bytes or not self.ocr_enabled:
+    async def _perform_ocr(self, image) -> Optional[str]:
+        """Extract on-screen text.
+
+        Tesseract is optional and often absent, so this degrades in stages
+        rather than failing: if the engine or its Python binding is missing,
+        OCR turns itself off for the rest of the session and says so once.
+        Callers get None, never an exception.
+        """
+        if image is None or not self.ocr_enabled:
             return None
 
-        try:
-            # Placeholder for OCR integration (pytesseract, etc.)
-            # For now, return None as pytesseract requires system tesseract binary
-            self.logger.debug("OCR placeholder - implement with pytesseract")
+        if self._ocr_unavailable:
             return None
-        except Exception as e:
-            self.logger.debug(f"OCR error: {e}")
-            return None
+
+        def _extract() -> Optional[str]:
+            try:
+                import pytesseract
+                from PIL import Image
+            except ImportError as e:
+                self._disable_ocr(f"{e}; install pytesseract and pillow")
+                return None
+
+            try:
+                frame = (
+                    image
+                    if isinstance(image, Image.Image)
+                    else Image.frombytes("RGB", image.size, image.rgb)
+                )
+                text = pytesseract.image_to_string(frame)
+                return text.strip() or None
+            except Exception as e:
+                # Missing the tesseract binary raises at call time, not import.
+                if "tesseract" in str(e).lower():
+                    self._disable_ocr(
+                        "the tesseract binary is not on PATH; "
+                        "install it to enable screen text"
+                    )
+                    return None
+                self.logger.debug(f"OCR failed: {e}")
+                return None
+
+        return await asyncio.get_running_loop().run_in_executor(None, _extract)
+
+    def _disable_ocr(self, reason: str) -> None:
+        """Turn OCR off for the session, warning exactly once."""
+        if not self._ocr_unavailable:
+            self.logger.warning(f"OCR disabled: {reason}")
+        self._ocr_unavailable = True
+
+    @property
+    def ocr_available(self) -> bool:
+        return self.ocr_enabled and not self._ocr_unavailable
 
     def _get_active_window(self) -> Optional[str]:
         """Get currently active window title."""
@@ -127,11 +169,21 @@ class ScreenPerception:
     def _detect_change(
         self, prev_context: ScreenContext, new_context: ScreenContext
     ) -> bool:
-        """Detect if screen has changed significantly."""
-        # Simple heuristic: different active window or title change
+        """Whether the screen changed meaningfully since the last capture.
+
+        Window changes are the strongest signal. Failing that, compare a cheap
+        digest of the pixels so a repaint inside the same window (a new page, a
+        test run finishing) is not invisible the way a title-only check makes it.
+        """
         if prev_context.active_window != new_context.active_window:
             return True
-        return False
+
+        previous, current = prev_context.screenshot, new_context.screenshot
+        if not previous or not current:
+            return False
+        if len(previous) != len(current):
+            return True
+        return _digest(previous) != _digest(current)
 
     def get_current_context(self) -> Optional[ScreenContext]:
         """Get the last captured screen context."""
@@ -146,3 +198,28 @@ class ScreenPerception:
         """Resume perception."""
         self._running = True
         self.logger.info("Screen perception resumed")
+
+
+class _RawFrame:
+    """Minimal stand-in for an mss screenshot, so OCR can rebuild the image."""
+
+    __slots__ = ("rgb", "size")
+
+    def __init__(self, rgb: bytes, size):
+        self.rgb = rgb
+        self.size = size
+
+
+def _digest(raw: bytes, samples: int = 4096) -> str:
+    """Cheap perceptual-ish digest: hash a fixed sample of the pixels.
+
+    Hashing whole frames every few seconds is wasteful, so this samples evenly
+    across the buffer - enough to notice real repaints, cheap enough to run
+    continuously.
+    """
+    import hashlib
+
+    if len(raw) <= samples:
+        return hashlib.blake2b(raw, digest_size=16).hexdigest()
+    stride = len(raw) // samples
+    return hashlib.blake2b(raw[::stride], digest_size=16).hexdigest()

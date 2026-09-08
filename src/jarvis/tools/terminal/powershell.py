@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from ...core.types import RiskLevel
 from ..base import (
@@ -48,6 +48,36 @@ SAFE_COMMANDS = frozenset(
         "nvidia-smi", "wmic",
     }
 )
+
+#: Read-only subcommands of multi-purpose tools that are otherwise allowlisted.
+#: A tool appearing here is trusted ONLY with these subcommands; anything else
+#: falls through to "needs approval". Adding a subcommand here is a security
+#: decision, so the lists are deliberately short and boring.
+SAFE_SUBCOMMANDS: Dict[str, frozenset] = {
+    "git": frozenset(
+        {
+            "status", "log", "diff", "show", "branch", "remote", "config",
+            "describe", "blame", "shortlog", "rev-parse", "ls-files",
+            "ls-remote", "tag", "stash",
+        }
+    ),
+    "docker": frozenset(
+        {"ps", "images", "logs", "inspect", "version", "info", "stats", "top"}
+    ),
+    "npm": frozenset({"list", "ls", "view", "outdated", "audit", "ping", "why"}),
+    "pip": frozenset({"list", "show", "freeze", "check", "download"}),
+    "python": frozenset({"--version", "-v", "-vv", "-c", "-m"}),
+    "node": frozenset({"--version", "-v", "-e", "-p"}),
+    "wmic": frozenset({"process", "os", "cpu", "diskdrive", "logicaldisk", "bios"}),
+}
+
+#: Flags that turn an otherwise read-only command into a writing one.
+WRITING_FLAGS: Dict[str, frozenset] = {
+    "git": frozenset({"--force", "-f", "--hard", "--delete", "-d", "-D", "--prune"}),
+    "docker": frozenset({"--force", "-f", "--all", "-a"}),
+    "npm": frozenset({"--force", "-f"}),
+    "pip": frozenset({"--force", "-f"}),
+}
 
 #: Patterns refused outright. Kept blunt on purpose.
 BLOCKED_PATTERNS: Tuple[Tuple[str, str], ...] = (
@@ -88,13 +118,48 @@ def classify(command: str) -> Tuple[RiskLevel, str]:
     if any(sep in text for sep in (";", "&&", "||", "`")):
         return RiskLevel.HIGH, "multiple chained statements"
 
-    first = re.split(r"[\s|]+", lowered, maxsplit=1)[0].strip()
-    first = first.removeprefix(".\\").removeprefix("./")
+    tokens = [t for t in re.split(r"[\s|]+", lowered) if t]
+    first = tokens[0].removeprefix(".\\").removeprefix("./")
 
-    if first in SAFE_COMMANDS:
-        return RiskLevel.SAFE, f"'{first}' is a read-only command"
+    if first not in SAFE_COMMANDS:
+        return RiskLevel.HIGH, f"'{first}' is not on the read-only allowlist"
 
-    return RiskLevel.HIGH, f"'{first}' is not on the read-only allowlist"
+    # A safe first token does not make the whole command safe. `git` is
+    # read-only; `git push --force` is not. Multi-purpose tools carry
+    # subcommands that write, publish, or destroy, so the allowlist only holds
+    # if the subcommand is also recognized as read-only.
+    unsafe = _unsafe_subcommand(first, tokens)
+    if unsafe:
+        return RiskLevel.HIGH, unsafe
+
+    if _has_write_flag(first, tokens):
+        return RiskLevel.HIGH, f"'{first}' is being used with a writing flag"
+
+    return RiskLevel.SAFE, f"'{first}' is a read-only command"
+
+
+def _unsafe_subcommand(first: str, tokens: List[str]) -> Optional[str]:
+    """Reject a known-safe binary invoked with a subcommand that is not."""
+    allowed = SAFE_SUBCOMMANDS.get(first)
+    if allowed is None:
+        return None
+
+    subcommand = next(
+        (t for t in tokens[1:] if not t.startswith("-")),
+        None,
+    )
+    if subcommand is None:
+        # Bare `git` / `docker` just prints help.
+        return None
+    if subcommand in allowed:
+        return None
+    return f"'{first} {subcommand}' is not a read-only subcommand"
+
+
+def _has_write_flag(first: str, tokens: List[str]) -> Optional[bool]:
+    """Catch read-only commands turned destructive by a flag."""
+    flags = WRITING_FLAGS.get(first, frozenset())
+    return any(token in flags for token in tokens[1:])
 
 
 def is_blocked(command: str) -> bool:

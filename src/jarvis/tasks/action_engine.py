@@ -11,7 +11,12 @@ import logging
 from pathlib import Path
 from typing import Callable, List, Optional
 
+from ..brain.models import build_default_router
 from ..calibration.profile import UserProfile
+from ..context.engine import ContextEngine
+from ..events.bus import EventType, get_bus
+from ..memory.store import MemoryStore
+from ..metrics import Metrics
 from ..permissions.audit import AuditLog
 from ..permissions.confirmation import ConfirmationRequest, PermissionManager
 from ..permissions.policy import EmergencyStop, PermissionPolicy
@@ -21,6 +26,8 @@ from ..tools.registry import ToolRegistry
 from ..tools.runner import ToolRunner
 from ..verification.verifier import Verifier
 from .engine import TaskEngine
+from ..workflows import WorkflowRecorder, WorkflowStore
+from .store import TaskStore
 from .task import Task
 
 logger = logging.getLogger("jarvis.action")
@@ -37,10 +44,14 @@ class ActionEngine:
         confirmation_handler: Optional[Callable[[ConfirmationRequest], bool]] = None,
         registry: Optional[ToolRegistry] = None,
         include_browser: bool = True,
+        memory=None,
+        bus=None,
+        perception=None,
+        enable_memory: bool = True,
     ):
         root = Path(project_root or Path.cwd())
+        self.root = root
         self.profile = profile
-        self.llm = llm
 
         self.browser = BrowserSession(root / "data" / "browser-profile")
         self.registry = registry or build_registry(
@@ -67,11 +78,60 @@ class ActionEngine:
             emergency_stop=self.estop,
         )
         self.verifier = Verifier()
+
+        # ---- brain, memory, telemetry --------------------------------------
+        # The model layer is provider-independent: an explicit llm wins, else
+        # the router picks whatever is actually available (local first for fast
+        # work, cloud for planning).
+        self.llm = llm if llm is not None else self._build_router(bus)
+
+        self.bus = bus if bus is not None else get_bus()
+        self.metrics = Metrics()
+
+        if memory is not None:
+            self.memory = memory
+        elif enable_memory:
+            db = root / "data" / "memory.db"
+            db.parent.mkdir(parents=True, exist_ok=True)
+            self.memory = MemoryStore(db_path=str(db))
+        else:
+            self.memory = None
+
+        self.task_store = TaskStore(root / "data" / "tasks.db")
+        self.workflows = WorkflowStore(root / "data" / "workflows.db")
+        self.recorder = WorkflowRecorder(self.workflows, memory=self.memory)
+        self.context_engine = ContextEngine(
+            memory=self.memory,
+            perception=perception,
+            profile=profile,
+            project_root=root,
+            bus=self.bus,
+        )
+
         self.engine = TaskEngine(
-            runner=self.runner, verifier=self.verifier, audit=self.audit
+            runner=self.runner,
+            verifier=self.verifier,
+            audit=self.audit,
+            bus=self.bus,
+            memory=self.memory,
+            store=self.task_store,
+            metrics=self.metrics,
         )
 
         self._planner = None
+
+    def _build_router(self, bus):
+        """Provider-independent router, built from config when available."""
+        try:
+            from ..config import Config
+
+            config = Config(
+                env_file=str(self.root / ".env"),
+                config_file=str(self.root / "config" / "settings.yaml"),
+            )
+        except Exception:
+            config = None
+        return build_default_router(bus=bus, config=config)
 
     @property
     def planner(self):
@@ -91,19 +151,48 @@ class ActionEngine:
     ) -> None:
         self.permissions.confirmation_handler = handler
 
-    async def execute(self, request: str, context: Optional[str] = None) -> Task:
-        """Plan and run a natural-language request."""
+    async def execute(
+        self,
+        request: str,
+        context: Optional[str] = None,
+        use_context_engine: bool = True,
+    ) -> Task:
+        """Plan and run a natural-language request.
+
+        Context is assembled first so the planner sees the world (time, screen,
+        recent activity, relevant memories) rather than only the sentence.
+        """
         task = Task(request=request)
         self.engine.tasks[task.id] = task
+
+        snapshot = None
+        if context is None and use_context_engine:
+            try:
+                snapshot = await self.context_engine.build(
+                    request=request, current_task=request
+                )
+                context = snapshot.render()
+                self.engine.context = snapshot.to_dict()
+            except Exception as e:
+                logger.debug(f"context assembly failed: {e}")
+
+        self.context_engine.add_turn("user", request)
 
         try:
             intent, steps = await self.planner.plan(request, context)
         except Exception as e:
             task.intent = ""
             task.fail(f"could not plan this request: {e}")
-            self.audit.record(
-                event="plan_failed", task_id=task.id, detail=str(e)
+            self.audit.record(event="plan_failed", task_id=task.id, detail=str(e))
+            self.metrics.record_planner_error()
+            await self._emit(
+                EventType.TASK_FAILED,
+                {"request": request, "stage": "planning", "error": str(e)},
+                task.id,
             )
+            self.task_store.save(task, self.engine.context)
+            if self.memory is not None:
+                await self.memory.record_task(task, self.engine.context)
             return task
 
         task.intent = intent
@@ -113,8 +202,59 @@ class ActionEngine:
             task_id=task.id,
             detail=f"{len(steps)} steps: " + "; ".join(s.tool for s in steps),
         )
+        await self._emit(
+            EventType.PLAN_CREATED,
+            {
+                "request": request,
+                "intent": intent,
+                "steps": [{"tool": s.tool, "intent": s.intent} for s in steps],
+            },
+            task.id,
+        )
 
-        return await self.engine.run(task)
+        result = await self.engine.run(task)
+        self.context_engine.add_turn(
+            "jarvis", f"{result.status.value}: {result.intent or request}"
+        )
+
+        # A verified success is evidence of how to do this; learn it.
+        try:
+            learned = self.recorder.observe(result)
+            if learned is not None:
+                await self._emit(
+                    EventType.MEMORY_UPDATED,
+                    {"kind": "workflow", "workflow": learned.name,
+                     "confidence": learned.confidence},
+                    task.id,
+                )
+        except Exception as e:
+            logger.debug(f"workflow learning failed: {e}")
+
+        return result
+
+    async def _emit(self, event_type, payload: dict, task_id: Optional[str] = None):
+        if self.bus is None:
+            return
+        try:
+            await self.bus.emit(
+                event_type, payload, source="action_engine", task_id=task_id
+            )
+        except Exception as e:
+            logger.debug(f"emit failed: {e}")
+
+    # ---- recall ------------------------------------------------------------
+
+    async def what_was_i_doing(self, hours: int = 12) -> dict:
+        """Reconstruct recent work from timeline, tasks, memory and context."""
+        from ..recall import reconstruct
+
+        return await reconstruct(self, hours=hours)
+
+    async def continue_my_work(self) -> dict:
+        """Identify unfinished work and what it would take to resume it."""
+        from ..recall import resumable
+
+        return await resumable(self)
 
     async def run_tool(self, tool: str, args: dict) -> "ToolResult":  # noqa: F821
         """Execute a single tool directly, still under full policy."""
