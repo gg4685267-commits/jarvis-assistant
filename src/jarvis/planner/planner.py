@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from ..core.types import ConversationMessage, ConversationRole
@@ -19,6 +20,12 @@ from ..tools.registry import ToolRegistry
 logger = logging.getLogger("jarvis.planner")
 
 MAX_STEPS = 12
+
+#: A plan is a few hundred tokens of JSON. Capping the budget bounds the worst
+#: case: a small model that starts rambling otherwise generates for a minute and
+#: a half before the cap stops it, and the truncated result is unusable anyway.
+#: Failing in three seconds is strictly better than failing in eighty.
+PLAN_TOKEN_BUDGET = 900
 
 #: Constrained-decoding schema. Mirrors the prompt so the two cannot drift.
 PLAN_SCHEMA = {
@@ -48,6 +55,23 @@ PLAN_SCHEMA = {
         },
     },
 }
+
+#: Values a model writes when it is guessing rather than knowing: angle-bracket
+#: templates, "path/to/..." examples, and the stock usernames that appear when
+#: it invents a home directory. Matching one means the plan cannot be executed
+#: as written, whatever else is right about it.
+PLACEHOLDER = re.compile(
+    r"""
+      < [a-z_][a-z0-9_ ]* >                    # <project_dir>, <your file>
+    | \{ [a-z_][a-z0-9_]* \}                   # {project}, {path}
+    | \b path [\\/] to [\\/]                    # path/to/file, path\to\file
+    | \b your[-_]? (?: username|name|file|path ) \b
+    | \b (?: CurrentUser | YourUserName ) \b   # invented Windows home dirs
+    | \b (?: example|placeholder|somefile|filename )
+        \. (?: txt|pdf|py|docx|json ) \b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
 
 #: Never pruned from the catalog: cheap, safe, and needed by most recoveries.
 ESSENTIAL_TOOLS = frozenset(
@@ -178,6 +202,33 @@ def normalise_request(text: str) -> str:
     return " ".join(re.findall(r"[a-z]+", str(text).lower()))
 
 
+@dataclass(frozen=True)
+class Gap:
+    """A capability the request asked for and the plan did not provide."""
+
+    action: str
+    tools: frozenset
+
+
+#: (action, request words that demand it, tools that can provide it).
+#: Only verbs whose meaning is unambiguous belong here: a false alarm costs a
+#: wasted round trip, and a table that fires on "open" or "get" would fire on
+#: almost everything.
+CAPABILITY_HINTS: tuple = (
+    ("click something", {"click", "press", "tap"},
+     frozenset({"ui_click", "mouse_click", "browser_click"})),
+    ("type text", {"type", "enter"},
+     frozenset({"type_text", "ui_set_text", "browser_type", "press_keys"})),
+    ("highlight or annotate", {"highlight", "annotate", "underline"},
+     frozenset({"pdf_annotate"})),
+    ("summarise", {"summarise", "summarize", "summary"},
+     frozenset({"summarize"})),
+    ("delete", {"delete", "remove"}, frozenset({"delete_file"})),
+    ("rename or move", {"rename", "move"}, frozenset({"move_file"})),
+    ("copy", {"copy", "duplicate"}, frozenset({"copy_file"})),
+)
+
+
 class Planner:
     """Builds plans with the LLM, validated against the registry."""
 
@@ -217,8 +268,36 @@ class Planner:
         )
 
         response = await self._ask(messages)
-        payload = extract_json(response.get("content", ""))
-        return self._build_steps(payload)
+        intent, steps = self._build_steps(extract_json(response.get("content", "")))
+
+        # A plan that quietly does less than it was asked is the worst failure
+        # mode available: it executes cleanly and reports success. One targeted
+        # retry costs a few seconds; a silently incomplete plan costs trust.
+        gap = self.missing_capability(request, steps)
+        if gap:
+            self.logger.info(f"plan omitted {gap.action!r}; asking once more")
+            messages.append(
+                ConversationMessage(
+                    role=ConversationRole.SYSTEM,
+                    content=(
+                        f"That plan does not {gap.action} anything. The request "
+                        f"asks you to {gap.action}, so it needs a step using one "
+                        f"of: {', '.join(sorted(gap.tools))}. Return the full "
+                        f"corrected plan."
+                    ),
+                )
+            )
+            try:
+                retry = await self._ask(messages)
+                intent, steps = self._build_steps(
+                    extract_json(retry.get("content", ""))
+                )
+            except PlanError as e:
+                # The first plan was incomplete but valid; a broken retry is
+                # worse than an incomplete plan, so keep what we had.
+                self.logger.warning(f"repair attempt failed, keeping first plan: {e}")
+
+        return intent, steps
 
     def _build_steps(self, payload: Dict[str, Any]) -> tuple[str, List[Step]]:
         intent = str(payload.get("intent") or "").strip()
@@ -260,6 +339,8 @@ class Planner:
             if not isinstance(args, dict):
                 raise PlanError(f"step {index + 1} has non-object args")
 
+            self._check_arguments(index, tool, args)
+
             steps.append(
                 Step(
                     intent=str(raw.get("intent") or f"run {tool}"),
@@ -271,6 +352,64 @@ class Planner:
             )
 
         return intent, self.prune(steps, self._request)
+
+    def missing_capability(self, request: str, steps: List[Step]) -> Optional["Gap"]:
+        """Whether the plan skipped something the request plainly asked for.
+
+        Only fires on unambiguous evidence: the request contains a verb that
+        maps to a specific capability, and no step provides it. Deliberately
+        narrow - a false alarm here costs a wasted model round trip, so the
+        table lists only verbs whose meaning is not in doubt.
+
+        It cannot judge whether a plan is *good*, only whether it is obviously
+        incomplete. That is enough to catch the case that matters.
+        """
+        words = set(normalise_request(request).split())
+        used = {step.tool for step in steps}
+
+        for action, triggers, capable in CAPABILITY_HINTS:
+            if not (words & triggers):
+                continue
+            available = {t for t in capable if self.registry.is_available(t)}
+            if available and not (used & capable):
+                return Gap(action=action, tools=available)
+        return None
+
+    def _check_arguments(self, index: int, tool: str, args: Dict[str, Any]) -> None:
+        """Reject arguments that cannot be right, before anything executes.
+
+        Two failure modes worth catching here rather than at execution time:
+
+        - **Invented parameters.** A tool silently ignores an argument it does
+          not accept, so a plan that passes `filter` to a tool with no such
+          option looks like it worked and quietly did something else.
+        - **Placeholder values.** When a model does not know a real path it
+          writes `<project_dir>` or `/path/to/file` rather than admitting it.
+          Executing that produces a confusing filesystem error; catching it
+          produces an honest "I don't know which directory you mean".
+        """
+        schema = (self.registry.get_tool(tool).parameters or {})
+
+        # An empty `properties` is a declaration that the tool takes nothing,
+        # which is different from a tool that never declared a schema. Only the
+        # latter gets the benefit of the doubt.
+        if "properties" not in schema:
+            return
+        allowed = set(schema["properties"])
+
+        unknown = set(args) - allowed
+        if unknown:
+            raise PlanError(
+                f"step {index + 1} passes {sorted(unknown)} to {tool!r}, which "
+                f"accepts {sorted(allowed)}"
+            )
+
+        for key, value in args.items():
+            if isinstance(value, str) and PLACEHOLDER.search(value):
+                raise PlanError(
+                    f"step {index + 1} uses a placeholder for {key!r} "
+                    f"({value[:50]!r}) instead of a real value"
+                )
 
     #: Tools that only observe. They change nothing, so a plan step using one
     #: whose result no later step consumes is pure latency.
@@ -322,7 +461,9 @@ class Planner:
         rejects it) still gets asked; the JSON repair path then covers it.
         """
         try:
-            return await self.llm.chat_completion(messages, response_format=PLAN_SCHEMA)
+            return await self.llm.chat_completion(
+                messages, response_format=PLAN_SCHEMA, max_tokens=PLAN_TOKEN_BUDGET
+            )
         except TypeError:
             return await self.llm.chat_completion(messages)
         except Exception as e:

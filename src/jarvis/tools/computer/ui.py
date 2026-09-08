@@ -470,9 +470,10 @@ class SetUITextTool(Tool):
 class ReadUITextTool(Tool):
     name = "ui_read"
     description = (
-        "Read the text content of the active window or a named element - the "
-        "document, the page, the terminal output. Returns what the application "
-        "actually reports, not an OCR guess."
+        "Read what is on the user's SCREEN right now - the active window, the "
+        "document, the page they are looking at, the terminal output. Use this "
+        "for 'what is on my screen' or 'what am I looking at'. Returns what the "
+        "application actually reports, not an OCR guess."
     )
     parameters = {
         "type": "object",

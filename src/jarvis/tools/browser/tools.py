@@ -230,8 +230,10 @@ class WebSearchTool(BrowserTool):
 class ExtractPageTool(BrowserTool):
     name = "browser_extract"
     description = (
-        "Read the current page: its visible text, or the links matching a CSS "
-        "selector. Use this to find what to click or to answer a question."
+        "Read a page in JARVIS's own browser session: its visible text, or the "
+        "links matching a CSS selector. Only works after open_browser. This is "
+        "NOT the user's screen or their everyday browser - to read what the "
+        "user is looking at, use ui_read."
     )
     parameters = {
         "type": "object",

@@ -482,3 +482,118 @@ async def test_procedural_memory_is_prioritised_over_episodic(tmp_path):
     kinds = [m["type"] for m in context.relevant_memories]
 
     assert "procedural" in kinds, "the how-to memory was crowded out"
+
+
+# ---- execution-aware plan validation ---------------------------------------
+
+
+def _planner():
+    from jarvis.tools.catalog import build_registry
+
+    return Planner(llm=None, registry=build_registry())
+
+
+def test_invented_arguments_are_rejected():
+    """A tool silently ignores an argument it does not accept, so a plan that
+    passes one looks successful while doing something else."""
+    planner = _planner()
+
+    with pytest.raises(PlanError, match="accepts"):
+        planner._build_steps(
+            {"intent": "x", "steps": [
+                {"tool": "list_windows", "args": {"nonexistent_option": True}}]}
+        )
+
+
+def test_valid_arguments_are_accepted():
+    planner = _planner()
+    _, steps = planner._build_steps(
+        {"intent": "x", "steps": [
+            {"tool": "read_file", "args": {"path": "C:/real/file.txt"}}]}
+    )
+    assert steps[0].args["path"] == "C:/real/file.txt"
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["C:/Users/<project_dir>/x.txt", "path/to/file.txt",
+     "C:/Users/yourusername/Desktop/a.txt", "C:/Users/CurrentUser/x.txt",
+     "{project}/main.py"],
+)
+def test_placeholder_arguments_are_rejected(value):
+    """When a model does not know a path it writes a template rather than
+    admitting it. Executing that produces a confusing filesystem error."""
+    planner = _planner()
+
+    with pytest.raises(PlanError, match="placeholder"):
+        planner._build_steps(
+            {"intent": "x", "steps": [{"tool": "read_file", "args": {"path": value}}]}
+        )
+
+
+@pytest.mark.parametrize(
+    "value",
+    [r"C:\Users\Gautam Garg\Desktop\SEM 3 SYLLABUS.pdf",
+     "C:/screate/jarvis-assistant/README.md", "report.pdf"],
+)
+def test_real_paths_are_not_mistaken_for_placeholders(value):
+    """A false positive here would reject perfectly good plans."""
+    planner = _planner()
+    _, steps = planner._build_steps(
+        {"intent": "x", "steps": [{"tool": "read_file", "args": {"path": value}}]}
+    )
+    assert steps[0].args["path"] == value
+
+
+# ---- plan completeness ------------------------------------------------------
+
+
+def _steps(*tools):
+    from jarvis.tasks.task import Step
+
+    return [Step(intent=t, tool=t, args={}, index=i) for i, t in enumerate(tools)]
+
+
+def test_plan_that_drops_the_requested_action_is_detected():
+    """The worst failure mode: it executes cleanly and reports success while
+    doing less than was asked."""
+    gap = _planner().missing_capability(
+        "click the File menu in Notepad", _steps("open_application")
+    )
+
+    assert gap is not None and gap.action == "click something"
+    assert "ui_click" in gap.tools
+
+
+def test_complete_plan_reports_no_gap():
+    assert _planner().missing_capability(
+        "click the File menu in Notepad", _steps("open_application", "ui_click")
+    ) is None
+
+
+def test_no_gap_when_the_verb_was_never_requested():
+    assert _planner().missing_capability("open notepad", _steps("open_application")) is None
+
+
+@pytest.mark.parametrize(
+    "request_text,tool",
+    [
+        ("summarise this document", "summarize"),
+        ("highlight revenue in the pdf", "pdf_annotate"),
+        ("delete that file", "delete_file"),
+        ("copy the report to my desktop", "copy_file"),
+    ],
+)
+def test_each_capability_gap_is_caught(request_text, tool):
+    gap = _planner().missing_capability(request_text, _steps("list_windows"))
+
+    assert gap is not None and tool in gap.tools
+
+
+def test_gap_detection_ignores_tools_that_cannot_run():
+    """Suggesting a tool the machine cannot execute would be worse than silence."""
+    from jarvis.tools.registry import ToolRegistry
+
+    planner = Planner(llm=None, registry=ToolRegistry())  # nothing registered
+
+    assert planner.missing_capability("click the button", _steps()) is None
