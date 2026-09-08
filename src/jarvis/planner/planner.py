@@ -339,7 +339,7 @@ class Planner:
             if not isinstance(args, dict):
                 raise PlanError(f"step {index + 1} has non-object args")
 
-            self._check_arguments(index, tool, args)
+            args = self._check_arguments(index, tool, args)
 
             steps.append(
                 Step(
@@ -375,41 +375,47 @@ class Planner:
                 return Gap(action=action, tools=available)
         return None
 
-    def _check_arguments(self, index: int, tool: str, args: Dict[str, Any]) -> None:
-        """Reject arguments that cannot be right, before anything executes.
+    def _check_arguments(
+        self, index: int, tool: str, args: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """Clean a step's arguments, rejecting only what cannot be executed.
 
-        Two failure modes worth catching here rather than at execution time:
+        The two problems are not equally serious, so they are not treated
+        equally:
 
-        - **Invented parameters.** A tool silently ignores an argument it does
-          not accept, so a plan that passes `filter` to a tool with no such
-          option looks like it worked and quietly did something else.
-        - **Placeholder values.** When a model does not know a real path it
-          writes `<project_dir>` or `/path/to/file` rather than admitting it.
-          Executing that produces a confusing filesystem error; catching it
-          produces an honest "I don't know which directory you mean".
+        - **Invented parameters** are dropped, not fatal. A model adding
+          `filter` to a tool that takes none has still chosen the right tool
+          for the right reason; failing the whole plan over a surplus word
+          throws away good work. They are removed so nothing downstream is
+          misled into thinking they applied, and logged so the noise is visible.
+
+        - **Placeholder values** are fatal. `<project_dir>` is not a path that
+          can be cleaned up into a real one - executing it produces a confusing
+          filesystem error, and guessing what was meant would be worse. Better
+          to say plainly that the plan does not know where to look.
         """
-        schema = (self.registry.get_tool(tool).parameters or {})
-
-        # An empty `properties` is a declaration that the tool takes nothing,
-        # which is different from a tool that never declared a schema. Only the
-        # latter gets the benefit of the doubt.
-        if "properties" not in schema:
-            return
-        allowed = set(schema["properties"])
-
-        unknown = set(args) - allowed
-        if unknown:
-            raise PlanError(
-                f"step {index + 1} passes {sorted(unknown)} to {tool!r}, which "
-                f"accepts {sorted(allowed)}"
-            )
-
         for key, value in args.items():
             if isinstance(value, str) and PLACEHOLDER.search(value):
                 raise PlanError(
                     f"step {index + 1} uses a placeholder for {key!r} "
                     f"({value[:50]!r}) instead of a real value"
                 )
+
+        schema = (self.registry.get_tool(tool).parameters or {})
+        # An empty `properties` declares "takes nothing", which is different
+        # from a tool that never declared a schema; only the latter is trusted
+        # with whatever it was handed.
+        if "properties" not in schema:
+            return args
+
+        allowed = set(schema["properties"])
+        surplus = set(args) - allowed
+        if surplus:
+            self.logger.info(
+                f"dropping {sorted(surplus)} from {tool!r}; it accepts "
+                f"{sorted(allowed) or 'no arguments'}"
+            )
+        return {key: value for key, value in args.items() if key in allowed}
 
     #: Tools that only observe. They change nothing, so a plan step using one
     #: whose result no later step consumes is pure latency.

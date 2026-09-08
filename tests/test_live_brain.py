@@ -493,16 +493,30 @@ def _planner():
     return Planner(llm=None, registry=build_registry())
 
 
-def test_invented_arguments_are_rejected():
-    """A tool silently ignores an argument it does not accept, so a plan that
-    passes one looks successful while doing something else."""
+def test_invented_arguments_are_dropped_not_fatal():
+    """A surplus argument means the model added a word, not that it chose the
+    wrong tool. Dropping it keeps a good plan; failing would discard it."""
     planner = _planner()
 
-    with pytest.raises(PlanError, match="accepts"):
-        planner._build_steps(
-            {"intent": "x", "steps": [
-                {"tool": "list_windows", "args": {"nonexistent_option": True}}]}
-        )
+    _, steps = planner._build_steps(
+        {"intent": "x", "steps": [
+            {"tool": "list_windows", "args": {"nonexistent_option": True}}]}
+    )
+
+    assert steps[0].tool == "list_windows"
+    assert steps[0].args == {}, "the invented argument must not reach the tool"
+
+
+def test_valid_arguments_survive_cleaning():
+    planner = _planner()
+
+    _, steps = planner._build_steps(
+        {"intent": "x", "steps": [
+            {"tool": "read_file",
+             "args": {"path": "C:/real/a.txt", "max_bytes": 10, "bogus": 1}}]}
+    )
+
+    assert steps[0].args == {"path": "C:/real/a.txt", "max_bytes": 10}
 
 
 def test_valid_arguments_are_accepted():

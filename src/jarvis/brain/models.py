@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
@@ -381,6 +382,8 @@ class ModelRouter:
         self.bus = bus
         self._availability: Dict[str, bool] = {}
         self._status: Dict[str, Status] = {}
+        #: When each provider last failed, so a transient outage expires.
+        self._failed_at: Dict[str, float] = {}
         self.logger = logger
 
     def register(self, provider: Provider) -> None:
@@ -429,6 +432,15 @@ class ModelRouter:
             await self.refresh_availability()
 
         candidates = self._candidates(capability, tier)
+        if not candidates and self._worth_reprobing():
+            # Everything is marked down, but a marked-down provider is a
+            # memory of one failure, not proof of a permanent one. LM Studio
+            # unloading an idle model looks identical to a server that is gone,
+            # and only re-probing tells them apart.
+            self.logger.info("no provider available; re-probing before giving up")
+            await self.refresh_availability()
+            candidates = self._candidates(capability, tier)
+
         if not candidates:
             raise ModelUnavailable(
                 f"no provider available for {capability.value}/{tier.value}. "
@@ -462,7 +474,10 @@ class ModelRouter:
             except Exception as e:
                 self.logger.warning(f"{provider.name} failed: {e}")
                 errors.append(f"{provider.name}: {e}")
+                # Mark it down, but remember when: a provider that blipped once
+                # must not stay dead for the life of the process.
                 self._availability[provider.name] = False
+                self._failed_at[provider.name] = time.monotonic()
 
         raise ModelUnavailable(f"every provider failed - {'; '.join(errors)}")
 
@@ -508,6 +523,16 @@ class ModelRouter:
         """True when at least one provider can serve a request."""
         availability = await self.refresh_availability()
         return any(availability.values())
+
+    def _worth_reprobing(self, cooldown: float = 20.0) -> bool:
+        """Whether enough time has passed since the last failure to try again.
+
+        Without a cooldown a dead server would be re-probed on every request,
+        turning one outage into a stream of connection timeouts.
+        """
+        if not self._failed_at:
+            return True
+        return (time.monotonic() - max(self._failed_at.values())) >= cooldown
 
     @staticmethod
     async def _call(provider, messages, tools, max_tokens, temperature, options):
