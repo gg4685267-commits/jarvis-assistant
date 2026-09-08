@@ -69,6 +69,7 @@ class ReadPdfTool(Tool):
     }
     risk = RiskLevel.LOW
     category = "documents"
+    read_only = True
     requires = ("pymupdf",)
     timeout_seconds = 60.0
 
@@ -127,6 +128,7 @@ class SearchPdfTool(Tool):
     }
     risk = RiskLevel.LOW
     category = "documents"
+    read_only = True
     requires = ("pymupdf",)
     timeout_seconds = 60.0
 

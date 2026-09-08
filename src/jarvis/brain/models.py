@@ -14,6 +14,7 @@ Routing policy, given a 6GB GPU:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -405,6 +406,35 @@ class ModelRouter:
     def availability(self) -> Dict[str, bool]:
         return dict(self._availability)
 
+    @staticmethod
+    def choose_tier(
+        request: str = "",
+        risk: str = "safe",
+        steps: int = 1,
+        retry: bool = False,
+        visual: bool = False,
+    ) -> Tier:
+        """How hard to think about this, from what is actually at stake.
+
+        Spending maximum reasoning on "open notepad" wastes seconds the user
+        notices; spending minimum on a multi-step plan that deletes things
+        produces a confident wrong answer. Effort follows uncertainty and
+        consequence, not request length.
+
+        This changes only which model answers. It has no bearing on whether the
+        answer is allowed to run - that stays entirely with the policy, which
+        never consults the model or its confidence.
+        """
+        if risk in ("high", "critical") or retry or visual or steps > 2:
+            return Tier.DEEP
+
+        words = len(str(request).split())
+        multi = any(
+            marker in str(request).lower()
+            for marker in (" then ", " and then ", " after ", "first ", "finally ")
+        )
+        return Tier.DEEP if (multi or words > 25) else Tier.FAST
+
     def _candidates(self, capability: Capability, tier: Tier) -> List[Provider]:
         usable = [
             p
@@ -523,6 +553,50 @@ class ModelRouter:
         """True when at least one provider can serve a request."""
         availability = await self.refresh_availability()
         return any(availability.values())
+
+    async def warm(self, timeout: float = 120.0) -> Dict[str, Any]:
+        """Force the chosen model to actually load, before a user is waiting.
+
+        `health_check` only proves the server answers; a local server answers
+        instantly while its weights are still on disk. The first real request
+        then pays the load - measured here at 40s on a 4B model - which is
+        indistinguishable from a hang to someone who just spoke a command.
+
+        Paying it at startup turns a mysterious first-command stall into a
+        known, reported few seconds of setup.
+        """
+        import time as _time
+
+        if not self._availability:
+            await self.refresh_availability()
+
+        started = _time.perf_counter()
+        try:
+            completion = await asyncio.wait_for(
+                self.complete(
+                    [Message(role="user", content="ok")],
+                    tier=Tier.FAST,
+                    max_tokens=1,
+                    purpose="warmup",
+                ),
+                timeout=timeout,
+            )
+        except Exception as e:
+            elapsed = (_time.perf_counter() - started) * 1000
+            self.logger.warning(f"model warm-up failed after {elapsed:.0f}ms: {e}")
+            return {"warmed": False, "ms": round(elapsed, 1), "error": str(e)[:200]}
+
+        elapsed = (_time.perf_counter() - started) * 1000
+        self.logger.info(
+            f"Model warm: {completion.provider}/{completion.model} ready in "
+            f"{elapsed / 1000:.1f}s"
+        )
+        return {
+            "warmed": True,
+            "ms": round(elapsed, 1),
+            "provider": completion.provider,
+            "model": completion.model,
+        }
 
     def _worth_reprobing(self, cooldown: float = 20.0) -> bool:
         """Whether enough time has passed since the last failure to try again.

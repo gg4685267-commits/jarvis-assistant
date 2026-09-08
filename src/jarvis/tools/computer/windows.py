@@ -66,6 +66,7 @@ class ListWindowsTool(Tool):
     parameters = {"type": "object", "properties": {}, "required": []}
     risk = RiskLevel.SAFE
     category = "computer"
+    read_only = True
     requires = ("win32gui",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -81,6 +82,7 @@ class GetActiveWindowTool(Tool):
     parameters = {"type": "object", "properties": {}, "required": []}
     risk = RiskLevel.SAFE
     category = "computer"
+    read_only = True
     requires = ("win32gui",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:

@@ -52,6 +52,7 @@ class JARVIS:
         self.running = False
 
         self.llm = None
+        self.warmup: dict = {}
         self.stt: SpeechToText | None = None
         self.tts: TextToSpeech | None = None
         self.audio: AudioCapture | None = None
@@ -115,7 +116,19 @@ class JARVIS:
                     "OPENAI_API_KEY in .env."
                 )
                 return False
-            self.logger.info(f"Brain providers: {self.llm.describe()}")
+            # Load the weights now rather than making the user's first command
+            # wait for them. On a cold local model this is tens of seconds.
+            self.warmup = await self.llm.warm()
+            if self.warmup.get("warmed"):
+                self.logger.info(
+                    f"Brain ready: {self.warmup['provider']}/{self.warmup['model']} "
+                    f"({self.warmup['ms'] / 1000:.1f}s to load)"
+                )
+            else:
+                self.logger.warning(
+                    "Model answered discovery but not a request; the first "
+                    "command may be slow"
+                )
 
             openai_key = self.config.get_openai_key()
             voice_config = self.config.get_voice_config()

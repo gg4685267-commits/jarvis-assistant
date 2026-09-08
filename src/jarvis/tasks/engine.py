@@ -50,6 +50,7 @@ class TaskEngine:
         store=None,
         metrics=None,
         planner=None,
+        max_parallel: int = 4,
     ):
         self.runner = runner
         self.verifier = verifier or Verifier()
@@ -65,6 +66,9 @@ class TaskEngine:
         self.metrics = metrics
         #: Used only to replan the remainder after a mid-task correction.
         self.planner = planner
+        #: Bounded concurrency for independent reads. Unbounded fan-out would
+        #: trade a slow task for an unresponsive machine.
+        self.max_parallel = max(1, max_parallel)
         self.context: Optional[Dict[str, Any]] = None
         #: Destructive tools are never auto-repaired, for the same reason they
         #: are never auto-retried: the failure may have partially applied.
@@ -154,9 +158,17 @@ class TaskEngine:
                     await self._apply_steer(task)
                     continue
 
-                step = task.steps[position]
-                position += 1
-                await self._run_step(task, step)
+                batch = self._independent_run(task, position)
+                if len(batch) > 1:
+                    position += len(batch)
+                    await self._run_parallel(task, batch)
+                    step = next(
+                        (s for s in batch if s.status != StepStatus.SUCCEEDED), batch[-1]
+                    )
+                else:
+                    step = task.steps[position]
+                    position += 1
+                    await self._run_step(task, step)
 
                 if step.status != StepStatus.SUCCEEDED:
                     self._mark_remaining_skipped(task)
@@ -342,6 +354,76 @@ class TaskEngine:
             self.logger.info(
                 f"Retrying step {step.index + 1} ({step.tool}), attempt {attempt + 1}"
             )
+
+    def _independent_run(self, task: Task, start: int) -> List[Step]:
+        """The run of consecutive steps that can safely go at once.
+
+        Safety here is deliberately narrow. Two reads cannot interfere, so they
+        may overlap. Anything that writes stays strictly ordered, because the
+        ordering *is* the plan: `create_file` then `read_file` means something
+        that `read_file` alongside `create_file` does not.
+
+        A run is also cut when two reads touch the same target, since "read the
+        file I am also reading" is fine but "read it before and after" is a
+        sequence someone intended.
+        """
+        batch: List[Step] = []
+        seen_targets: set = set()
+
+        for step in task.steps[start : start + self.max_parallel]:
+            tool = self.runner.registry.get_tool(step.tool)
+            if tool is None or not getattr(tool, "read_only", False):
+                break
+
+            target = self._target_of(step)
+            if target and target in seen_targets:
+                break
+            if target:
+                seen_targets.add(target)
+            batch.append(step)
+
+        return batch
+
+    @staticmethod
+    def _target_of(step: Step) -> Optional[str]:
+        """What a step reads, when it names one thing."""
+        for key in ("path", "source", "directory", "window", "url"):
+            value = step.args.get(key)
+            if isinstance(value, str) and value:
+                return f"{key}:{value.lower()}"
+        return None
+
+    async def _run_parallel(self, task: Task, batch: List[Step]) -> None:
+        """Run independent read-only steps together, bounded and cancellable."""
+        from ..events.bus import EventType
+
+        task.status = TaskStatus.WAITING_FOR_TOOL
+        self.logger.info(
+            f"Running {len(batch)} independent step(s) concurrently: "
+            f"{[s.tool for s in batch]}"
+        )
+        await self._emit(
+            EventType.TOOL_STARTED,
+            {"concurrent": [s.tool for s in batch], "steps": len(batch)},
+            task,
+        )
+
+        limit = asyncio.Semaphore(self.max_parallel)
+
+        async def _one(step: Step) -> None:
+            async with limit:
+                await self._run_step(task, step)
+
+        try:
+            await asyncio.gather(*(_one(step) for step in batch))
+        except asyncio.CancelledError:
+            for step in batch:
+                if step.status == StepStatus.RUNNING:
+                    step.status = StepStatus.SKIPPED
+            raise
+        finally:
+            if task.status is TaskStatus.WAITING_FOR_TOOL:
+                task.status = TaskStatus.RUNNING
 
     async def _apply_steer(self, task: Task) -> None:
         """Fold a mid-task correction in without discarding finished work.

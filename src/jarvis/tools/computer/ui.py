@@ -236,6 +236,7 @@ class ListUIElementsTool(Tool):
     }
     risk = RiskLevel.SAFE
     category = "computer"
+    read_only = True
     requires = ("uiautomation",)
     timeout_seconds = 25.0
 
@@ -489,6 +490,7 @@ class ReadUITextTool(Tool):
     }
     risk = RiskLevel.LOW
     category = "computer"
+    read_only = True
     requires = ("uiautomation",)
     timeout_seconds = 30.0
 

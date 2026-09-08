@@ -68,6 +68,7 @@ class SearchFilesTool(Tool):
     }
     risk = RiskLevel.SAFE
     category = "files"
+    read_only = True
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         directory = resolve(args["directory"])
@@ -112,6 +113,7 @@ class ReadFileTool(Tool):
     }
     risk = RiskLevel.LOW
     category = "files"
+    read_only = True
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = resolve(args["path"])

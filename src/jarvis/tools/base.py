@@ -151,6 +151,10 @@ class Tool(ABC):
     category: str = "general"
     #: force confirmation even when the risk level would not
     always_confirm: bool = False
+    #: True when the tool only observes. Read-only tools are the only ones the
+    #: engine may run concurrently: two reads cannot interfere, while two
+    #: writes - or a read racing a write - can silently reorder reality.
+    read_only: bool = False
     #: Python modules this tool imports at execution time. A registered tool
     #: whose dependency is absent is worse than a missing one: the planner
     #: builds a valid plan around it and only discovers the truth mid-execution.

@@ -243,6 +243,7 @@ class ListProcessesTool(Tool):
     }
     risk = RiskLevel.SAFE
     category = "computer"
+    read_only = True
     requires = ("psutil",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
