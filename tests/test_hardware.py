@@ -158,7 +158,16 @@ async def test_mouse_move_reaches_the_requested_position(runner):
     result = await runner.execute("mouse_move", {"x": 400, "y": 300, "duration": 0.1})
     assert result.ok, result.error
 
-    x, y = pyautogui.position()
+    # The pointer can still be settling when the call returns - an animated
+    # move, or another window grabbing focus, leaves it briefly short of the
+    # target. Poll rather than sample once, so this asserts "the mouse got
+    # there" instead of "the mouse got there within one scheduler tick".
+    for _ in range(20):
+        x, y = pyautogui.position()
+        if abs(x - 400) <= 2 and abs(y - 300) <= 2:
+            break
+        await asyncio.sleep(0.05)
+
     assert abs(x - 400) <= 2 and abs(y - 300) <= 2, f"pointer ended at ({x}, {y})"
 
 
