@@ -89,6 +89,54 @@ class Candidate:
             "last_seen": self.last_seen.isoformat(),
         }
 
+    def to_rule(self, action=None):
+        """Turn an approved habit into a real automation rule.
+
+        This is the arrow that makes learning mean anything: without it,
+        approval only flips a database flag. The rule it produces is an ordinary
+        one - same triggers, same permission policy, same emergency stop - so a
+        learned routine can never do something a typed request could not.
+
+        Deliberately conservative in three ways:
+
+        - Only an *approved* candidate converts. Detection alone never arms
+          anything.
+        - The trigger is the habit's own first step (the app the user opens),
+          so the routine fires in the situation it was learned in.
+        - Without an explicit action it defaults to *suggesting* the remaining
+          steps rather than performing them. A pattern in a log is evidence of
+          what someone did, not a mandate to do it for them.
+        """
+        from .automation.rules import Action, AppTrigger, Condition, Rule
+
+        if not self.approved:
+            raise ValueError(
+                f"habit {self.id} is {self.status}; only an approved habit "
+                "becomes an automation"
+            )
+
+        first = self.steps[0] if self.steps else ""
+        kind, _, subject = first.partition(":")
+        remaining = " then ".join(self.steps[1:]) or "no further steps"
+
+        return Rule(
+            name=f"habit: {self.name}"[:70],
+            trigger=AppTrigger(app=subject or self.name, on="focus"),
+            condition=Condition(weekdays_only=False),
+            action=action
+            or Action(
+                request=(
+                    f"The user usually does this next: {remaining}. "
+                    f"Offer to do it; do not act without confirmation."
+                )
+            ),
+            # Learned routines start quiet: a habit seen four times is not a
+            # reason to interrupt someone every few minutes.
+            cooldown_seconds=1800,
+            enabled=True,
+            max_failures=2,
+        )
+
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Candidate":
         return cls(
@@ -318,6 +366,24 @@ class HabitLearner:
             except Exception as e:
                 self.logger.debug(f"timeline write failed: {e}")
         return candidate
+
+    def rules(self, action_for=None) -> List[Any]:
+        """Automation rules for every approved habit.
+
+        Called at startup so approved routines are armed for the session. A
+        rejected or still-proposed candidate produces nothing.
+        """
+        built = []
+        for candidate in self.all(status=Status.APPROVED):
+            try:
+                built.append(
+                    candidate.to_rule(action_for(candidate) if action_for else None)
+                )
+            except Exception as e:
+                self.logger.warning(f"could not arm habit {candidate.id}: {e}")
+        if built:
+            self.logger.info(f"{len(built)} approved habit(s) armed as automations")
+        return built
 
     @staticmethod
     def suggestion(candidate: Candidate) -> str:

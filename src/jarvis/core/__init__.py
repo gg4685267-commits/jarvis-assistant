@@ -1,4 +1,10 @@
-"""JARVIS Core - Foundational types and abstractions."""
+"""JARVIS Core - foundational types shared across every subsystem.
+
+`Agent`/`AgentConfig` used to live here, exported for the Milestone-1
+orchestrator. That path was retired in favour of the planner -> TaskEngine ->
+ToolRunner pipeline, and the classes were removed rather than left as a second
+way to execute things.
+"""
 
 from .types import (
     AgentType,
@@ -15,11 +21,7 @@ from .types import (
     ToolResult,
 )
 
-from .agent import Agent, AgentConfig
-
 __all__ = [
-    "Agent",
-    "AgentConfig",
     "AgentType",
     "ConversationMessage",
     "ConversationRole",

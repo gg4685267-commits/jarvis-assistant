@@ -58,11 +58,13 @@ class Config:
         return value if value is not None else default
 
     def get_openai_key(self) -> str:
-        """Get OpenAI API key."""
-        key = os.environ.get("OPENAI_API_KEY")
-        if not key:
-            raise ValueError("OPENAI_API_KEY not set in environment")
-        return key
+        """The OpenAI key, or empty when there isn't one.
+
+        Absence is no longer an error: speech can run locally and reasoning can
+        come from LM Studio, so raising here would refuse to start a system that
+        works perfectly well. Callers decide what a missing key costs them.
+        """
+        return os.environ.get("OPENAI_API_KEY", "")
 
     def get_lm_studio_config(self) -> Dict[str, str]:
         """Get LM Studio configuration."""
@@ -104,12 +106,26 @@ class Config:
         }
 
     def validate(self) -> bool:
-        """Validate required configuration."""
-        required = ["OPENAI_API_KEY"]
-        missing = [k for k in required if k not in os.environ]
+        """Check that JARVIS has *some* way to think and *some* way to hear.
 
-        if missing:
-            self.logger.error(f"Missing required config: {missing}")
-            return False
+        Nothing here is a hard requirement any more. Speech can be local
+        (faster-whisper) or cloud (OpenAI), and reasoning can be local (LM
+        Studio) or cloud - so demanding a specific API key would refuse to start
+        a system that is perfectly able to run. Missing pieces are reported as
+        reduced capability, and the startup health report shows exactly which.
+        """
+        import importlib.util
 
+        has_key = bool(os.environ.get("OPENAI_API_KEY") or os.environ.get("ANTHROPIC_API_KEY"))
+        has_local_stt = importlib.util.find_spec("faster_whisper") is not None
+
+        if not has_key and not has_local_stt:
+            self.logger.warning(
+                "No speech provider: install faster-whisper for local "
+                "transcription, or set OPENAI_API_KEY. Voice will be disabled; "
+                "everything else still runs."
+            )
+
+        # Whether a model is reachable is decided by probing the router, not by
+        # the presence of an environment variable.
         return True

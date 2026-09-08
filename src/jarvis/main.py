@@ -14,7 +14,9 @@ from .commands.actions import console_confirm
 from .config import Config
 from .events.bus import EventType, get_bus
 from .hotkey.pushtotalk import PushToTalkHotkey
-from .planner.perception.screen import ScreenPerception
+from .automation import AutomationEngine
+from .perception import PerceptionRuntime
+from .perception.voice import VoiceRuntime
 from .speech.stt import SpeechToText
 from .speech.tts import TextToSpeech
 from .tasks.action_engine import ActionEngine
@@ -49,11 +51,14 @@ class JARVIS:
         )
         self.running = False
 
+        self.llm = None
         self.stt: SpeechToText | None = None
         self.tts: TextToSpeech | None = None
         self.audio: AudioCapture | None = None
         self.actions: ActionEngine | None = None
-        self.perception: ScreenPerception | None = None
+        self.perception: PerceptionRuntime | None = None
+        self.automation: AutomationEngine | None = None
+        self.voice: VoiceRuntime | None = None
         self.hotkey: PushToTalkHotkey | None = None
         self.bus = get_bus()
 
@@ -116,32 +121,35 @@ class JARVIS:
             voice_config = self.config.get_voice_config()
 
             # Calibrated preferences win over config defaults.
-            self.stt = SpeechToText(
-                api_key=openai_key,
-                model=voice_config["stt_model"],
-                language=self._stt_language(),
-            )
-            self.tts = TextToSpeech(
-                api_key=openai_key,
-                model=voice_config["tts_model"],
-                voice=self.preference("voice", "tts_voice", voice_config["tts_voice"]),
+            self.stt = self._build_stt(openai_key, voice_config)
+            self.tts = (
+                TextToSpeech(
+                    api_key=openai_key,
+                    model=voice_config["tts_model"],
+                    voice=self.preference(
+                        "voice", "tts_voice", voice_config["tts_voice"]
+                    ),
+                )
+                if openai_key
+                else None
             )
 
             self.audio = AudioCapture(
                 vad_enabled=True,
                 silence_duration_ms=self.preference("voice", "silence_ms", 700),
             )
-            if not await self.audio.test_device():
-                self.logger.error("Microphone unavailable")
-                return False
+            microphone = await self.audio.test_device()
+            if not microphone:
+                # A missing microphone disables voice, not JARVIS: every other
+                # surface (CLI, automation, perception) still works.
+                self.logger.warning("Microphone unavailable - voice disabled")
 
-            # Screen perception only when calibration permitted it.
-            screen_config = self.config.get_screen_config()
+            # Perception runs continuously, but only with calibrated consent.
             if self.preference("environment", "screen_perception", False):
-                self.perception = ScreenPerception(
-                    capture_interval_ms=screen_config.get("capture_interval_ms", 3000),
-                    enabled=True,
-                    ocr_enabled=screen_config.get("ocr_enabled", True),
+                self.perception = PerceptionRuntime(bus=self.bus)
+            else:
+                self.logger.info(
+                    "Screen perception is off (not permitted during calibration)"
                 )
 
             # The one execution path: plan -> permission -> tools -> verify.
@@ -153,9 +161,26 @@ class JARVIS:
                 perception=self.perception,
                 bus=self.bus,
             )
-            self.logger.info(
-                f"{len(self.actions.registry.tools)} tools available to voice"
+            if self.perception is not None:
+                self.perception.memory = self.actions.memory
+
+            self.voice = VoiceRuntime(
+                audio=self.audio if microphone else None,
+                stt=self.stt,
+                tts=self.tts,
+                bus=self.bus,
+                on_utterance=self._respond_to,
             )
+            if self.perception is not None:
+                self.perception.voice = self.voice
+
+            # Automations: those configured by hand, plus every habit the user
+            # has explicitly approved. Nothing self-arms.
+            self.automation = AutomationEngine(
+                self.actions, perception=self.perception, poll_seconds=5.0
+            )
+            for rule in self._automation_rules():
+                self.automation.add(rule)
 
             self.hotkey = PushToTalkHotkey(
                 hotkey_combo=self.preference(
@@ -164,7 +189,7 @@ class JARVIS:
                 on_pressed=self._on_hotkey_pressed,
             )
 
-            self.logger.info("JARVIS initialized successfully")
+            self.logger.info(self.health_report())
             return True
 
         except Exception as e:
@@ -183,24 +208,170 @@ class JARVIS:
 
         self._loop = asyncio.get_running_loop()
         self.running = True
-        hotkey_task = asyncio.create_task(self.hotkey.start_async())
+        self._install_signal_handlers()
+
+        # Every long-lived worker is tracked so shutdown can cancel all of them
+        # and nothing is left running after the process is asked to stop.
+        self._workers = [asyncio.create_task(self.hotkey.start_async(), name="hotkey")]
+
+        if self.perception is not None:
+            await self.perception.start()
+        if self.automation is not None and self.automation.rules:
+            self._workers.append(
+                asyncio.create_task(self.automation.run(), name="automation")
+            )
 
         name = self.preference("identity", "preferred_name", "")
-        greeting = f"JARVIS online{f', {name}' if name else ''}."
         self.logger.info(
-            f"{greeting} Press {self.hotkey.hotkey} to talk, Ctrl+C to quit."
+            f"JARVIS online{f', {name}' if name else ''}. "
+            f"Press {self.hotkey.hotkey} to talk, Ctrl+C to quit."
         )
 
         try:
-            while self.running:
-                await asyncio.sleep(0.1)
+            # The runtime is event-driven: perception, automation and the hotkey
+            # each own a worker. This waits on a stop signal rather than polling.
+            await self._stop.wait()
         except (KeyboardInterrupt, asyncio.CancelledError):
-            self.logger.info("Shutting down...")
+            pass
         finally:
-            self.running = False
+            await self.shutdown()
+
+    def _install_signal_handlers(self) -> None:
+        """Stop cleanly on Ctrl+C and on termination, where the OS allows it."""
+        import signal
+
+        self._stop = asyncio.Event()
+        for name in ("SIGINT", "SIGTERM"):
+            sig = getattr(signal, name, None)
+            if sig is None:
+                continue
+            try:
+                self._loop.add_signal_handler(sig, self._stop.set)
+            except (NotImplementedError, RuntimeError):
+                # Windows has no add_signal_handler for the proactor loop; the
+                # KeyboardInterrupt path covers it.
+                signal.signal(sig, lambda *_: self._stop.set())
+
+    async def shutdown(self) -> None:
+        """Bring everything down in reverse order, leaking nothing."""
+        if not self.running:
+            return
+        self.running = False
+        self.logger.info("Shutting down...")
+
+        if self.voice is not None:
+            self.voice.interrupt()
+        if self.perception is not None:
+            await self.perception.stop()
+        if self.automation is not None:
+            self.automation.stop()
+        if self.actions is not None:
+            self.actions.engine.cancel_all()
+            self.actions.metrics.save(PROJECT_ROOT / "logs" / "metrics.json")
+
+        if self.hotkey is not None:
             self.hotkey.stop()
-            hotkey_task.cancel()
-            self.logger.info("JARVIS stopped")
+        for task in getattr(self, "_workers", []):
+            task.cancel()
+        if getattr(self, "_workers", None):
+            await asyncio.gather(*self._workers, return_exceptions=True)
+
+        if self.actions is not None:
+            await self.actions.close()
+
+        self.logger.info("JARVIS stopped")
+
+    def health_report(self) -> str:
+        """What is actually ready, checked rather than assumed."""
+        registry = self.actions.registry if self.actions else None
+        capability = registry.capability_report() if registry else {}
+
+        def line(label: str, ready: bool, detail: str = "") -> str:
+            return f"  {label:<12} {'READY' if ready else 'CONFIG REQUIRED'}" + (
+                f"  {detail}" if detail else ""
+            )
+
+        rows = [
+            "",
+            "JARVIS HEALTH",
+            line("MODEL", bool(self.llm), self._model_summary()),
+            line("PLANNER", bool(self.actions)),
+            line("MEMORY", bool(self.actions and self.actions.memory),
+                 self.actions.memory.embedder.name if self.actions and self.actions.memory else ""),
+            line("SCREEN", self.perception is not None,
+                 "not permitted" if self.perception is None else "live"),
+            line("VOICE", self.voice is not None and not self.voice.blocked_reason(),
+                 (self.voice.blocked_reason() or "") if self.voice else "no runtime"),
+            line("CAMERA", False, "no camera subsystem (by design)"),
+        ]
+        for category in sorted(capability):
+            counts = capability[category]
+            rows.append(
+                f"  {category.upper():<12} {counts['ready']}/{counts['total']} TOOLS READY"
+                + (f"  missing: {list(counts['missing'])}" if counts["missing"] else "")
+            )
+        rows += [
+            line("AUTOMATION", self.automation is not None,
+                 f"{len(self.automation.rules)} rule(s)" if self.automation else ""),
+            line("EVENT BUS", self.bus is not None),
+            line("SECURITY", bool(self.actions), "policy + estop + audit"),
+            line("TASK STATE", bool(self.actions and self.actions.task_store), "durable"),
+            "",
+        ]
+        return "\n".join(rows)
+
+    def _model_summary(self) -> str:
+        """Which providers answered the last probe."""
+        if self.llm is None or not hasattr(self.llm, "describe"):
+            return "no router"
+        live = [p for p in self.llm.describe()["providers"] if p["available"]]
+        return f"{live[0]['name']}/{live[0]['model']}" if live else "no provider reachable"
+
+    def _automation_rules(self) -> list:
+        """Hand-written rules plus every habit the user approved."""
+        from .commands.actions import load_automation_rules
+
+        rules = []
+        try:
+            rules.extend(load_automation_rules(PROJECT_ROOT))
+        except Exception as e:
+            self.logger.warning(f"could not load automations.json: {e}")
+        try:
+            rules.extend(self.actions.habits.rules())
+        except Exception as e:
+            self.logger.warning(f"could not arm approved habits: {e}")
+        return rules
+
+    def _build_stt(self, openai_key: str, voice_config: dict):
+        """Prefer local transcription; fall back to the cloud when configured.
+
+        Local is the better default for an always-available assistant: no key,
+        no per-minute cost, and speech never leaves the machine.
+        """
+        try:
+            from .speech.local_stt import LocalSpeechToText
+
+            if LocalSpeechToText.available():
+                self.logger.info("Speech-to-text: local faster-whisper")
+                return LocalSpeechToText(
+                    model_size=self.preference("voice", "stt_model_size", "base"),
+                    language=self._stt_language(),
+                )
+        except Exception as e:
+            self.logger.debug(f"local STT unavailable: {e}")
+
+        if openai_key:
+            self.logger.info("Speech-to-text: OpenAI")
+            return SpeechToText(
+                api_key=openai_key,
+                model=voice_config["stt_model"],
+                language=self._stt_language(),
+            )
+
+        self.logger.warning(
+            "No transcription available: install faster-whisper or set OPENAI_API_KEY"
+        )
+        return None
 
     def _on_hotkey_pressed(self) -> None:
         """Hotkey callback. Runs on pynput's listener thread, not the event loop."""
