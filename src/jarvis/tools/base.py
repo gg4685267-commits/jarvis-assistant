@@ -151,9 +151,39 @@ class Tool(ABC):
     category: str = "general"
     #: force confirmation even when the risk level would not
     always_confirm: bool = False
+    #: Python modules this tool imports at execution time. A registered tool
+    #: whose dependency is absent is worse than a missing one: the planner
+    #: builds a valid plan around it and only discovers the truth mid-execution.
+    requires: tuple[str, ...] = ()
 
     def __init__(self) -> None:
         self.logger = logging.getLogger(f"jarvis.tool.{self.name}")
+
+    @classmethod
+    def missing_dependencies(cls) -> tuple[str, ...]:
+        """Declared imports that cannot actually be resolved here.
+
+        Cached per class: import probing is cheap but this is consulted on
+        every plan, and the answer cannot change within a process.
+        """
+        cached = cls.__dict__.get("_missing")
+        if cached is not None:
+            return cached
+
+        import importlib.util
+
+        missing = tuple(
+            module
+            for module in cls.requires
+            if importlib.util.find_spec(module) is None
+        )
+        cls._missing = missing
+        return missing
+
+    @classmethod
+    def runtime_available(cls) -> bool:
+        """Whether this tool can actually run on this machine, right now."""
+        return not cls.missing_dependencies()
 
     @abstractmethod
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:

@@ -44,6 +44,7 @@ class TypeTextTool(Tool):
     }
     risk = RiskLevel.MEDIUM
     category = "computer"
+    requires = ("pyautogui",)
     timeout_seconds = 60.0
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -90,6 +91,7 @@ class PressKeysTool(Tool):
     }
     risk = RiskLevel.MEDIUM
     category = "computer"
+    requires = ("pyautogui",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .windows import active_window_title
@@ -141,6 +143,7 @@ class MouseMoveTool(Tool):
     }
     risk = RiskLevel.LOW
     category = "computer"
+    requires = ("pyautogui",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         pyautogui = _pyautogui()
@@ -192,6 +195,7 @@ class MouseClickTool(Tool):
     }
     risk = RiskLevel.MEDIUM
     category = "computer"
+    requires = ("pyautogui",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         from .windows import active_window_title
@@ -254,6 +258,7 @@ class ScreenshotTool(Tool):
     }
     risk = RiskLevel.LOW
     category = "computer"
+    requires = ("mss",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         from datetime import datetime
@@ -311,6 +316,7 @@ class ClipboardTool(Tool):
     }
     risk = RiskLevel.LOW
     category = "computer"
+    requires = ("pyperclip",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         import pyperclip

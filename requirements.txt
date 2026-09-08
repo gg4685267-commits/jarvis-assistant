@@ -24,3 +24,22 @@ pyyaml>=6.0
 # Testing
 pytest>=7.4.0
 pytest-asyncio>=0.21.0
+
+# Desktop control (mouse/keyboard) - the input tools import pyautogui directly
+pyautogui>=0.9.54
+pyperclip>=1.8.2
+psutil>=5.9.0
+pywin32>=306
+
+# Universal app control through the accessibility tree
+uiautomation>=2.0.20
+
+# Browser automation - also needs: python -m playwright install chromium
+playwright>=1.40.0
+
+# Documents
+pymupdf>=1.24.0
+pypdf>=4.0.0
+
+# Local OCR via the Windows engine (no external binary required)
+winsdk>=1.0.0b10

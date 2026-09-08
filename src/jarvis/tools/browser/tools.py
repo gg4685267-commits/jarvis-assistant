@@ -59,6 +59,10 @@ class BrowserTool(Tool):
     """Base for tools that share one browser session."""
 
     category = "browser"
+    #: Playwright plus a downloaded browser binary. Declared once here; every
+    #: browser tool inherits it, so none can be offered to the planner on a
+    #: machine where `playwright install chromium` has not been run.
+    requires = ("playwright",)
 
     def __init__(self, session: BrowserSession):
         super().__init__()

@@ -66,6 +66,7 @@ class ListWindowsTool(Tool):
     parameters = {"type": "object", "properties": {}, "required": []}
     risk = RiskLevel.SAFE
     category = "computer"
+    requires = ("win32gui",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         titles = list_window_titles()
@@ -80,6 +81,7 @@ class GetActiveWindowTool(Tool):
     parameters = {"type": "object", "properties": {}, "required": []}
     risk = RiskLevel.SAFE
     category = "computer"
+    requires = ("win32gui",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         title = active_window_title()
@@ -105,6 +107,7 @@ class FocusWindowTool(Tool):
     }
     risk = RiskLevel.LOW
     category = "computer"
+    requires = ("win32gui",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         needle = str(args["title"])

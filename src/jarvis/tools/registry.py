@@ -109,6 +109,48 @@ class ToolRegistry:
     def get_tools_by_risk(self, risk_level: RiskLevel) -> List[Registrable]:
         return [t for t in self.tools.values() if self._risk(t) == risk_level]
 
+    # ---- runtime capability ------------------------------------------------
+
+    def runtime_available(self) -> List[Registrable]:
+        """Tools that can actually execute on this machine.
+
+        The registry is what the planner is allowed to choose from, so this is
+        where "registered" and "runnable" are reconciled. A tool whose import
+        is missing is excluded here rather than failing mid-plan, which turns a
+        confusing runtime error into a plan that was never possible.
+        """
+        return [t for t in self.tools.values() if self._runnable(t)]
+
+    def unavailable(self) -> Dict[str, tuple]:
+        """Registered-but-unrunnable tools, mapped to what they are missing."""
+        return {
+            tool.name: tool.missing_dependencies()
+            for tool in self.tools.values()
+            if isinstance(tool, Tool) and not tool.runtime_available()
+        }
+
+    def is_available(self, tool_name: str) -> bool:
+        tool = self.get_tool(tool_name)
+        return tool is not None and self._runnable(tool)
+
+    def capability_report(self) -> Dict[str, Any]:
+        """Per-category readiness, for the startup health report."""
+        report: Dict[str, Any] = {}
+        for tool in self.tools.values():
+            owner = self._owner(tool)
+            bucket = report.setdefault(owner, {"ready": 0, "total": 0, "missing": {}})
+            bucket["total"] += 1
+            if self._runnable(tool):
+                bucket["ready"] += 1
+            elif isinstance(tool, Tool):
+                bucket["missing"][tool.name] = list(tool.missing_dependencies())
+        return report
+
+    @staticmethod
+    def _runnable(tool: Registrable) -> bool:
+        # ToolSchema entries carry their own handler and declare no imports.
+        return tool.runtime_available() if isinstance(tool, Tool) else True
+
     @property
     def categories(self) -> List[str]:
         return sorted(
@@ -176,9 +218,11 @@ class ToolRegistry:
 
     # ---- reporting ---------------------------------------------------------
 
-    def list_tools(self) -> List[Dict[str, Any]]:
+    def list_tools(self, available_only: bool = False) -> List[Dict[str, Any]]:
         rows = []
         for tool in self.tools.values():
+            if available_only and not self._runnable(tool):
+                continue
             if isinstance(tool, Tool):
                 rows.append(tool.describe())
             else:

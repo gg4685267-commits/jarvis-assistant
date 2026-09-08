@@ -173,6 +173,11 @@ def repair_json(text: str) -> str:
     return _TRAILING_COMMA.sub(r"\1", "".join(out))
 
 
+def normalise_request(text: str) -> str:
+    """Lowercased words of a request, for checking what the user actually asked."""
+    return " ".join(re.findall(r"[a-z]+", str(text).lower()))
+
+
 class Planner:
     """Builds plans with the LLM, validated against the registry."""
 
@@ -184,6 +189,7 @@ class Planner:
         #: Sending 27 full schemas costs tokens on every plan and buries the
         #: few that matter. Only the plausibly relevant ones are offered.
         self.max_tools = max_tools
+        self._request = ""
         self.logger = logger
 
     async def plan(
@@ -192,6 +198,7 @@ class Planner:
         """Return the understood intent and validated steps."""
         if not request or not request.strip():
             raise PlanError("empty request")
+        self._request = request
 
         messages = [
             ConversationMessage(
@@ -229,13 +236,24 @@ class Planner:
             if not isinstance(raw, dict):
                 raise PlanError(f"step {index + 1} is not an object")
 
-            tool = str(raw.get("tool") or "").strip()
+            # Models write the tool name the way they would call it in code.
+            # "list_windows()" means the same tool as "list_windows"; rejecting
+            # the plan over punctuation would be pedantry, not safety.
+            tool = str(raw.get("tool") or "").strip().rstrip("()").strip()
             if not tool:
                 raise PlanError(f"step {index + 1} names no tool")
             if self.registry.get_tool(tool) is None:
                 raise PlanError(
                     f"step {index + 1} uses unknown tool {tool!r}. "
                     f"Available: {', '.join(sorted(self.registry.tools))}"
+                )
+            # Registered is not the same as runnable. Catching this here means
+            # the user learns the plan was impossible before anything has run.
+            if not self.registry.is_available(tool):
+                missing = ", ".join(self.registry.get_tool(tool).missing_dependencies())
+                raise PlanError(
+                    f"step {index + 1} uses {tool!r}, which cannot run here "
+                    f"(missing: {missing})"
                 )
 
             args = raw.get("args") or {}
@@ -252,7 +270,50 @@ class Planner:
                 )
             )
 
-        return intent, steps
+        return intent, self.prune(steps, self._request)
+
+    #: Tools that only observe. They change nothing, so a plan step using one
+    #: whose result no later step consumes is pure latency.
+    READ_ONLY = frozenset(
+        {
+            "list_windows", "get_active_window", "list_processes",
+            "screenshot", "ui_elements",
+        }
+    )
+
+    def prune(self, steps: List[Step], request: str = "") -> List[Step]:
+        """Drop observation steps a small model adds out of habit.
+
+        A 4B model reliably prefixes plans with "first, look at the windows" -
+        harmless but slow, and each extra step is another chance to fail. Since
+        every argument in a plan is a literal, an observation step's output is
+        never consumed by a later step, so removing it cannot change what the
+        plan does.
+
+        Two guards keep this honest: a plan is never emptied, and a step the
+        user actually asked for ("what windows are open") is kept.
+        """
+        if len(steps) <= 1:
+            return steps
+
+        asked = normalise_request(request)
+        kept = [
+            step
+            for step in steps
+            if step.tool not in self.READ_ONLY
+            or any(word in asked for word in step.tool.split("_"))
+        ]
+
+        if not kept:
+            return steps[:1]
+
+        if len(kept) < len(steps):
+            dropped = [s.tool for s in steps if s not in kept]
+            self.logger.info(f"pruned {len(dropped)} observation-only step(s): {dropped}")
+
+        for index, step in enumerate(kept):
+            step.index = index
+        return kept
 
     async def _ask(self, messages) -> Dict[str, Any]:
         """Request a plan, preferring schema-constrained decoding.
@@ -298,7 +359,7 @@ class Planner:
         call, and a wrong guess only costs a replan, whereas an embedding
         round-trip would cost latency on every single request.
         """
-        rows = self.registry.list_tools()
+        rows = self.registry.list_tools(available_only=True)
         if len(rows) <= self.max_tools or not request:
             return rows
 

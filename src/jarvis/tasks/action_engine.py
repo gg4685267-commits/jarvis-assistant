@@ -55,8 +55,17 @@ class ActionEngine:
         self.profile = profile
 
         self.browser = BrowserSession(root / "data" / "browser-profile")
+        self.perception = perception
+        self.bus = bus if bus is not None else get_bus()
+
+        # The model layer comes first: some tools (summarise) need the router,
+        # so it must exist before the catalog is assembled. Provider-independent
+        # by design - an explicit llm wins, else the router picks what is live.
+        self.llm = llm if llm is not None else self._build_router(self.bus)
+
         self.registry = registry or build_registry(
-            self.browser, include_browser=include_browser
+            self.browser, include_browser=include_browser,
+            llm=self.llm, perception=self.perception,
         )
 
         self.policy = PermissionPolicy.from_profile(profile)
@@ -80,13 +89,6 @@ class ActionEngine:
         )
         self.verifier = Verifier()
 
-        # ---- brain, memory, telemetry --------------------------------------
-        # The model layer is provider-independent: an explicit llm wins, else
-        # the router picks whatever is actually available (local first for fast
-        # work, cloud for planning).
-        self.llm = llm if llm is not None else self._build_router(bus)
-
-        self.bus = bus if bus is not None else get_bus()
         self.metrics = Metrics()
 
         if memory is not None:
@@ -105,7 +107,6 @@ class ActionEngine:
 
         # Perception is the live world-state source when one is supplied; the
         # context engine reads it instead of taking its own screenshots.
-        self.perception = perception
         self.context_engine = ContextEngine(
             memory=self.memory,
             perception=perception,

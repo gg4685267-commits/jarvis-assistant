@@ -171,6 +171,7 @@ class CloseApplicationTool(Tool):
     }
     risk = RiskLevel.MEDIUM
     category = "computer"
+    requires = ("psutil",)
     always_confirm = True
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -219,6 +220,7 @@ class ListProcessesTool(Tool):
     }
     risk = RiskLevel.SAFE
     category = "computer"
+    requires = ("psutil",)
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         import psutil

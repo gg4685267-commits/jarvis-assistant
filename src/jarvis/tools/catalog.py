@@ -24,6 +24,9 @@ from .computer.input import (
     ScreenshotTool,
     TypeTextTool,
 )
+from .computer.ui import ui_tools
+from .documents import document_tools
+from .summarize import SummarizeTool
 from .computer.windows import (
     FocusWindowTool,
     GetActiveWindowTool,
@@ -55,6 +58,7 @@ def computer_tools() -> List[Tool]:
         MouseClickTool(),
         ScreenshotTool(),
         ClipboardTool(),
+        *ui_tools(),
     ]
 
 
@@ -76,9 +80,16 @@ def terminal_tools() -> List[Tool]:
 def all_tools(
     browser_session: Optional[BrowserSession] = None,
     include_browser: bool = True,
+    llm=None,
+    perception=None,
 ) -> List[Tool]:
-    """Every tool JARVIS can execute."""
-    tools = computer_tools() + file_tools() + terminal_tools()
+    """Every tool JARVIS can execute.
+
+    `llm` and `perception` are injected because the tools that need them must
+    use the same router and live world-state the rest of the system does.
+    """
+    tools = computer_tools() + file_tools() + terminal_tools() + document_tools()
+    tools.append(SummarizeTool(llm=llm, perception=perception))
     if include_browser:
         tools += browser_tools(browser_session)
     return tools
@@ -87,8 +98,12 @@ def all_tools(
 def build_registry(
     browser_session: Optional[BrowserSession] = None,
     include_browser: bool = True,
+    llm=None,
+    perception=None,
 ) -> ToolRegistry:
     """A registry populated with the full catalog."""
     registry = ToolRegistry()
-    registry.register_all(all_tools(browser_session, include_browser))
+    registry.register_all(
+        all_tools(browser_session, include_browser, llm=llm, perception=perception)
+    )
     return registry
