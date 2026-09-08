@@ -86,13 +86,17 @@ def find_start_menu_shortcut(name: str) -> Optional[Path]:
 class OpenApplicationTool(Tool):
     name = "open_application"
     description = (
-        "Launch an application by name, for example 'notepad', 'chrome', or "
-        "'spotify'. Returns the launched target."
+        "Launch an application by name ('notepad', 'chrome'), or open a FILE "
+        "with whatever program handles it - a PDF, a document, an image. Give "
+        "the full path to open a file."
     )
     parameters = {
         "type": "object",
         "properties": {
-            "name": {"type": "string", "description": "Application name"},
+            "name": {
+                "type": "string",
+                "description": "Application name, or the full path of a file to open",
+            },
             "arguments": {
                 "type": "string",
                 "description": "Optional command line arguments",
@@ -111,6 +115,25 @@ class OpenApplicationTool(Tool):
         if ctx.dry_run:
             return ToolResult.success(
                 self.name, output=name, observation=f"would open {name}"
+            )
+
+        # A path to an existing file means "open this document", which is a
+        # different job from launching a program: the OS already knows which
+        # application handles it, and asking it is more reliable than guessing.
+        document = Path(name).expanduser()
+        if document.is_file():
+            try:
+                os.startfile(str(document))  # noqa: S606 - a user-named file
+            except OSError as e:
+                raise ToolError(f"could not open {document.name}: {e}")
+
+            await asyncio.sleep(1.5)
+            return ToolResult.success(
+                self.name,
+                output={"opened": str(document), "kind": "document"},
+                observation=(
+                    f"opened {document.name} in its default application"
+                ),
             )
 
         target = resolve_app(name)

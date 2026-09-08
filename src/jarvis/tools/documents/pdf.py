@@ -192,6 +192,14 @@ class AnnotatePdfTool(Tool):
                 "type": "string",
                 "description": "Phrase to mark, for highlight/underline/note",
             },
+            "targets": {
+                "type": "array",
+                "description": (
+                    "Several phrases to mark in one pass. Use this instead of "
+                    "repeated calls: each call re-reads the source, so chaining "
+                    "single-target calls would discard the earlier marks."
+                ),
+            },
             "text": {"type": "string", "description": "Content for note/text"},
             "page": {"type": "number", "description": "1-based page for shapes"},
             "rect": {
@@ -224,27 +232,46 @@ class AnnotatePdfTool(Tool):
         def _annotate() -> Dict[str, Any]:
             import pymupdf
 
-            applied = 0
+            applied, missing = 0, []
             with pymupdf.open(source) as doc:
                 if action in ("highlight", "underline", "note"):
-                    phrase = str(args.get("target") or "").strip()
-                    if not phrase:
+                    phrases = [
+                        str(p).strip()
+                        for p in (args.get("targets") or [args.get("target")])
+                        if str(p or "").strip()
+                    ]
+                    if not phrases:
                         raise ToolError(f"{action} needs a 'target' phrase to mark")
-                    for page in doc:
-                        for box in page.search_for(phrase):
-                            if action == "highlight":
-                                annot = page.add_highlight_annot(box)
-                            elif action == "underline":
-                                annot = page.add_underline_annot(box)
-                            else:
-                                annot = page.add_text_annot(
-                                    box.tl, str(args.get("text") or phrase)
-                                )
-                            annot.set_colors(stroke=colour)
-                            annot.update()
-                            applied += 1
+
+                    found, absent = set(), []
+                    for phrase in phrases:
+                        hits = 0
+                        for page in doc:
+                            for box in page.search_for(phrase):
+                                if action == "highlight":
+                                    annot = page.add_highlight_annot(box)
+                                elif action == "underline":
+                                    annot = page.add_underline_annot(box)
+                                else:
+                                    annot = page.add_text_annot(
+                                        box.tl, str(args.get("text") or phrase)
+                                    )
+                                annot.set_colors(stroke=colour)
+                                annot.update()
+                                applied += 1
+                                hits += 1
+                        (found.add(phrase) if hits else absent.append(phrase))
+
+                    # Partial success is still success: marking nine of ten
+                    # phrases is useful, as long as the tenth is reported.
                     if not applied:
-                        raise ToolError(f"{phrase!r} does not appear in {source.name}")
+                        raise ToolError(
+                            f"{phrases[0]!r} does not appear in {source.name}"
+                            if len(phrases) == 1
+                            else f"none of the {len(phrases)} phrases appear in "
+                                 f"{source.name}"
+                        )
+                    missing = absent
                 else:
                     index = int(args.get("page") or 1) - 1
                     if not 0 <= index < doc.page_count:
@@ -276,7 +303,7 @@ class AnnotatePdfTool(Tool):
                     applied = 1
 
                 doc.save(target)
-            return {"applied": applied, "pages": None}
+            return {"applied": applied, "missing": missing}
 
         result = await asyncio.get_running_loop().run_in_executor(None, _annotate)
         return ToolResult.success(
@@ -286,10 +313,13 @@ class AnnotatePdfTool(Tool):
                 "path": str(target),
                 "action": action,
                 "annotations": result["applied"],
+                "not_found": result["missing"],
             },
             observation=(
                 f"{action} x{result['applied']} written to {target.name} "
                 f"({target.stat().st_size} bytes); original untouched"
+                + (f"; {len(result['missing'])} phrase(s) not found"
+                   if result["missing"] else "")
             ),
         )
 

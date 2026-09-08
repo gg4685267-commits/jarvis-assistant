@@ -441,3 +441,75 @@ async def test_tool_names_written_as_calls_are_accepted():
     )
 
     assert steps[0].tool == "list_windows"
+
+
+# ---- multi-target annotation + opening documents ---------------------------
+
+
+@pytest.mark.asyncio
+async def test_multiple_phrases_are_highlighted_in_one_pass(tmp_path):
+    """Chained single-target calls discarded earlier marks, because each call
+    re-reads the source. One pass keeps them all."""
+    import pymupdf
+
+    path = _pdf(tmp_path, ["alpha term", "beta term", "gamma term"])
+    result = await AnnotatePdfTool().run(
+        {"path": str(path), "action": "highlight",
+         "targets": ["alpha", "beta", "gamma"], "colour": "green"},
+        ToolContext(),
+    )
+
+    assert result.output["annotations"] == 3
+    with pymupdf.open(result.output["path"]) as doc:
+        assert sum(len(list(page.annots())) for page in doc) == 3
+
+
+@pytest.mark.asyncio
+async def test_partial_matches_still_succeed_and_report_the_rest(tmp_path):
+    """Marking nine of ten phrases is useful, as long as the tenth is named."""
+    path = _pdf(tmp_path, ["present phrase"])
+    result = await AnnotatePdfTool().run(
+        {"path": str(path), "action": "highlight",
+         "targets": ["present", "absent-one", "absent-two"]},
+        ToolContext(),
+    )
+
+    assert result.ok and result.output["annotations"] == 1
+    assert set(result.output["not_found"]) == {"absent-one", "absent-two"}
+
+
+@pytest.mark.asyncio
+async def test_no_match_at_all_still_fails(tmp_path):
+    path = _pdf(tmp_path, ["something"])
+
+    with pytest.raises(ToolError, match="none of the"):
+        await AnnotatePdfTool().run(
+            {"path": str(path), "action": "highlight", "targets": ["nope", "nada"]},
+            ToolContext(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_open_application_opens_a_file_with_its_default_program(tmp_path, monkeypatch):
+    """A path to a document means "open this", not "launch a program by this name"."""
+    from jarvis.tools.computer.apps import OpenApplicationTool
+
+    document = tmp_path / "report.pdf"
+    document.write_bytes(b"%PDF-1.4\n")
+    opened = {}
+    monkeypatch.setattr("os.startfile", lambda p: opened.setdefault("path", p), raising=False)
+
+    result = await OpenApplicationTool().run({"name": str(document)}, ToolContext())
+
+    assert result.ok and result.output["kind"] == "document"
+    assert opened["path"] == str(document)
+
+
+@pytest.mark.asyncio
+async def test_open_application_still_reports_an_unknown_program(tmp_path):
+    from jarvis.tools.computer.apps import OpenApplicationTool
+
+    with pytest.raises(ToolError, match="could not find an application"):
+        await OpenApplicationTool().run(
+            {"name": "definitely_not_installed_xyz"}, ToolContext()
+        )
