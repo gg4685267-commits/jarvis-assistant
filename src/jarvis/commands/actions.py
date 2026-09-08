@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Optional
@@ -524,4 +525,147 @@ async def cmd_health(args, project_root: Path) -> int:
         print(s.warn(f"  {len(interrupted)} task(s) were interrupted mid-flight"))
         print(s.dim("  See: jarvis continue"))
         print()
+    return 0
+
+
+# ---- perception ------------------------------------------------------------
+
+
+def _runtime(project_root: Path):
+    """An ActionEngine with a live perception runtime attached."""
+    from ..perception import PerceptionRuntime
+
+    engine = get_engine(project_root, include_browser=False)
+    if getattr(engine, "perception", None) is None:
+        engine.perception = PerceptionRuntime(bus=engine.bus, memory=engine.memory)
+        engine.context_engine.perception = engine.perception
+    return engine, engine.perception
+
+
+async def cmd_screen(args, project_root: Path) -> int:
+    """Answer "what is on my screen?" from live perception state."""
+    engine, perception = _runtime(project_root)
+    s = Style()
+
+    await perception.tick()
+    reading = await perception.read_screen()
+
+    print()
+    print(f"  {s.bold('On screen')}  {reading['summary']}")
+    print(s.dim(f"  sources: {', '.join(reading['sources']) or 'none'}"))
+    print()
+
+    if args.changed:
+        print(f"  {s.bold('Since')}  {perception.what_changed(args.since)}")
+        print()
+
+    observation = reading.get("observation") or ""
+    if observation:
+        body = observation.split("\n", 3)[-1]
+        for line in body.splitlines()[: args.lines]:
+            print(s.dim(f"    {line[:100]}"))
+        if reading.get("hostile"):
+            print()
+            print(s.alert("  This screen contains text trying to issue instructions."))
+            print(s.dim("  It is treated as observed data, never as a command."))
+    else:
+        print(s.dim("  No readable text was available from this window."))
+    print()
+    return 0
+
+
+async def cmd_watch(args, project_root: Path) -> int:
+    """Run the perception loop, printing significant changes as they happen."""
+    engine, perception = _runtime(project_root)
+    s = Style()
+
+    print()
+    print(f"  {s.bold('Watching')}  ctrl-c to stop")
+    print(s.dim(f"  {perception.privacy_status()}"))
+    print()
+
+    def announce(world) -> None:
+        delta = world.delta
+        if delta and delta.changed and delta.significance >= 0.25:
+            stamp = world.updated_at.strftime("%H:%M:%S")
+            print(f"  {s.dim(stamp)}  {delta.describe()[:110]}")
+
+    perception.subscribe(announce)
+    await perception.start()
+    try:
+        await asyncio.sleep(args.seconds)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        await perception.stop()
+
+    status = perception.status()
+    print()
+    print(s.dim(f"  {status['ticks']} ticks, {status['events_published']} events, "
+                f"attention {status['governor']['attention']}, "
+                f"cpu {status['governor']['cpu']}%"))
+    print()
+    return 0
+
+
+async def cmd_privacy(args, project_root: Path) -> int:
+    """Show or toggle what perception is processing."""
+    engine, perception = _runtime(project_root)
+    s = Style()
+
+    if args.pause:
+        perception.pause("user requested")
+    elif args.resume:
+        perception.resume()
+
+    print()
+    print(f"  {s.bold('Perception status')}")
+    for key, value in perception.privacy_status().items():
+        if key == "paused":
+            continue
+        colour = s.alert if "ACTIVE" in str(value) else s.dim
+        print(f"    {key:20} {colour(str(value))}")
+    print()
+    print(f"  {s.bold('Identity capability')}")
+    for key, value in perception.presence.capability.items():
+        print(s.dim(f"    {key:24} {value}"))
+    print()
+    return 0
+
+
+async def cmd_habits(args, project_root: Path) -> int:
+    """List, learn, approve or reject routine candidates."""
+    engine = get_engine(project_root, include_browser=False)
+    s = Style()
+
+    if args.approve or args.reject:
+        target, approve = (args.approve or args.reject), bool(args.approve)
+        decided = engine.habits.decide(target, approve=approve)
+        if decided is None:
+            print(f"\n  No habit candidate {target}.\n")
+            return 1
+        print(f"\n  {decided.status}: {decided.name}\n")
+        return 0
+
+    candidates = engine.habits.observe() if args.learn else engine.habits.all()
+
+    print()
+    if not candidates:
+        print("  No routine candidates yet.")
+        print(s.dim("  Run 'jarvis habits --learn' after using the machine for a while."))
+        print()
+        return 0
+
+    print(f"  {s.bold(str(len(candidates)))} routine candidate(s)")
+    print()
+    for candidate in candidates:
+        mark = {"approved": s.ok("approved"), "rejected": s.dim("rejected")}.get(
+            candidate.status, s.warn("awaiting approval")
+        )
+        print(f"  {s.dim(candidate.id)}  {candidate.name[:56]}  {mark}")
+        print(s.dim(f"      seen {candidate.observations}x, "
+                    f"confidence {candidate.confidence:.0%}"))
+    print()
+    print(s.dim("  Nothing runs until approved: jarvis habits --approve <id>"))
+    print()
     return 0

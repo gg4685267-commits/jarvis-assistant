@@ -287,3 +287,77 @@ class Rule:
             "last_fired": self.last_fired.isoformat() if self.last_fired else None,
             "consecutive_failures": self.consecutive_failures,
         }
+
+
+@dataclass
+class PresenceTrigger(Trigger):
+    """Fires when the user arrives or leaves.
+
+    Presence here means "the machine is in use", not a verified identity, so a
+    rule built on it must not be the only thing guarding something sensitive.
+    """
+
+    kind: str = "presence"
+    on: str = "arrive"  # arrive | leave | idle
+    _last: Optional[str] = field(default=None, repr=False)
+
+    #: Which presence state each transition is looking for.
+    _WANTED = {"arrive": "present", "leave": "absent", "idle": "idle"}
+
+    async def poll(self, world: Dict[str, Any]) -> Optional[TriggerEvent]:
+        current = (world.get("presence") or {}).get("state")
+        if current is None:
+            return None
+
+        previous, self._last = self._last, current
+        wanted = self._WANTED.get(self.on)
+        # Edge-triggered: fire on the transition, never on every poll.
+        if previous is not None and previous != current and current == wanted:
+            return TriggerEvent(
+                "presence", f"user {current}", {"from": previous, "to": current}
+            )
+        return None
+
+    def describe(self) -> str:
+        return f"user {self.on}s"
+
+
+@dataclass
+class ScreenTrigger(Trigger):
+    """Fires when observed screen content matches a pattern.
+
+    Intended for signals like a failing test run appearing in a terminal. The
+    matched text is reported as observed content, never as an instruction.
+    """
+
+    kind: str = "screen"
+    pattern: str = ""
+    app: Optional[str] = None
+    _last_hit: Optional[str] = field(default=None, repr=False)
+
+    async def poll(self, world: Dict[str, Any]) -> Optional[TriggerEvent]:
+        import re
+
+        state = world.get("screen") or {}
+        if self.app and self.app.lower() not in str(state.get("active_app", "")).lower():
+            return None
+
+        # Only newly appeared text counts, so a persistent error on screen does
+        # not re-fire every few seconds.
+        added = "\n".join((world.get("delta") or {}).get("added_text") or [])
+        if not added or not self.pattern:
+            return None
+
+        match = re.search(self.pattern, added, re.IGNORECASE)
+        if not match or match.group(0) == self._last_hit:
+            return None
+
+        self._last_hit = match.group(0)
+        return TriggerEvent(
+            "screen",
+            f"screen matched {self.pattern!r}",
+            {"matched": match.group(0)[:200], "app": state.get("active_app")},
+        )
+
+    def describe(self) -> str:
+        return f"screen shows /{self.pattern}/" + (f" in {self.app}" if self.app else "")

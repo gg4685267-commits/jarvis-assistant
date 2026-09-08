@@ -232,6 +232,27 @@ def _add_action_commands(sub) -> None:
     health = sub.add_parser("health", help="metrics, memory, and providers")
     health.set_defaults(func=bind(actions.cmd_health))
 
+    screen = sub.add_parser("screen", help="what is on screen right now")
+    screen.add_argument("--changed", action="store_true", help="also say what changed")
+    screen.add_argument("--since", type=float, default=60.0)
+    screen.add_argument("--lines", type=int, default=15)
+    screen.set_defaults(func=bind(actions.cmd_screen))
+
+    watch = sub.add_parser("watch", help="run the perception loop and report changes")
+    watch.add_argument("--seconds", type=float, default=30.0)
+    watch.set_defaults(func=bind(actions.cmd_watch))
+
+    privacy = sub.add_parser("privacy", help="what perception is processing")
+    privacy.add_argument("--pause", action="store_true", help="stop all perception")
+    privacy.add_argument("--resume", action="store_true")
+    privacy.set_defaults(func=bind(actions.cmd_privacy))
+
+    habits = sub.add_parser("habits", help="routine candidates learned from usage")
+    habits.add_argument("--learn", action="store_true", help="scan recent activity now")
+    habits.add_argument("--approve", metavar="ID")
+    habits.add_argument("--reject", metavar="ID")
+    habits.set_defaults(func=bind(actions.cmd_habits))
+
 
 def main(argv=None) -> int:
     enable_utf8_output()

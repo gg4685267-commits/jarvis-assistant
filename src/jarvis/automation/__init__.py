@@ -5,7 +5,9 @@ from .rules import (
     AppTrigger,
     Condition,
     FileTrigger,
+    PresenceTrigger,
     Rule,
+    ScreenTrigger,
     TimeTrigger,
     Trigger,
 )
@@ -17,7 +19,9 @@ __all__ = [
     "AutomationEngine",
     "Condition",
     "FileTrigger",
+    "PresenceTrigger",
     "Rule",
+    "ScreenTrigger",
     "TimeTrigger",
     "Trigger",
 ]

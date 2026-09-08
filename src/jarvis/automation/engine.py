@@ -70,16 +70,29 @@ class AutomationEngine:
     # ---- world -------------------------------------------------------------
 
     async def world(self) -> Dict[str, Any]:
-        """What the triggers and conditions get to see."""
+        """What the triggers and conditions get to see.
+
+        Prefers the live perception runtime - its state is already current, so
+        rules read the same world the planner does instead of each taking their
+        own screenshot.
+        """
         state: Dict[str, Any] = {"now": datetime.now()}
-        if self.perception is not None:
-            try:
-                snapshot = await self.perception.capture()
+        if self.perception is None:
+            return state
+
+        try:
+            if hasattr(self.perception, "world"):
+                snapshot = self.perception.world
+                state.update(snapshot.to_dict())
+                state["active_window"] = (snapshot.screen.window_title
+                                          if snapshot.screen else None)
+            else:
+                captured = await self.perception.capture()
                 state["active_window"] = (
-                    snapshot.active_window_title or snapshot.active_window
+                    captured.active_window_title or captured.active_window
                 )
-            except Exception as e:
-                self.logger.debug(f"perception unavailable: {e}")
+        except Exception as e:
+            self.logger.debug(f"perception unavailable: {e}")
         return state
 
     # ---- the loop ----------------------------------------------------------

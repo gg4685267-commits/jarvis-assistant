@@ -44,6 +44,13 @@ class Context:
     recent_events: List[Dict[str, Any]] = field(default_factory=list)
     relevant_memories: List[Dict[str, Any]] = field(default_factory=list)
     conversation: List[str] = field(default_factory=list)
+    #: Multimodal perception, when a perception runtime is attached.
+    presence: Optional[Dict[str, Any]] = None
+    voice_state: Optional[str] = None
+    screen_delta: Optional[str] = None
+    #: Fenced, untrusted screen content. Never merged with instructions.
+    screen_observation: str = ""
+    attention: Optional[str] = None
     #: Real paths on this machine. Without these a model invents
     #: "C:\Users\CurrentUser\Desktop" and every file step fails.
     paths: Dict[str, str] = field(default_factory=dict)
@@ -77,6 +84,10 @@ class Context:
             "recent_events": self.recent_events,
             "relevant_memories": self.relevant_memories,
             "conversation": self.conversation,
+            "presence": self.presence,
+            "voice_state": self.voice_state,
+            "screen_delta": self.screen_delta,
+            "attention": self.attention,
             "paths": self.paths,
             "unavailable": self.unavailable,
         }
@@ -106,9 +117,16 @@ class Context:
         if self.current_task:
             lines.append(f"Current task: {self.current_task}")
 
-        if self.screen_text:
-            snippet = " ".join(self.screen_text.split())[:600]
-            lines.append(f"On screen: {snippet}")
+        if self.presence:
+            lines.append(
+                f"User: {self.presence.get('state')} "
+                f"({self.presence.get('source')}, identity "
+                f"{'verified' if self.presence.get('identity_verified') else 'unverified'})"
+            )
+        if self.voice_state and self.voice_state != "idle":
+            lines.append(f"Voice: {self.voice_state}")
+        if self.screen_delta:
+            lines.append(f"Recent change: {self.screen_delta}")
 
         if self.relevant_memories:
             lines.append("Relevant memories:")
@@ -136,6 +154,11 @@ class Context:
 
         if self.unavailable:
             lines.append(f"(unavailable: {', '.join(self.unavailable)})")
+
+        # Observed content goes last and stays fenced, so nothing above it can
+        # be confused with instructions the user actually gave.
+        if self.screen_observation:
+            lines.extend(("", self.screen_observation))
 
         return "\n".join(lines)
 
@@ -235,13 +258,43 @@ class ContextEngine:
             return
 
         try:
-            snapshot = await self.perception.capture()
-            context.active_window = snapshot.active_window_title or snapshot.active_window
-            context.active_application = snapshot.active_window
-            context.screen_text = snapshot.ocr_text
+            if hasattr(self.perception, "read_screen"):
+                await self._from_runtime(context)
+            else:
+                snapshot = await self.perception.capture()
+                context.active_window = (
+                    snapshot.active_window_title or snapshot.active_window
+                )
+                context.active_application = snapshot.active_window
         except Exception as e:
             self.logger.debug(f"screen collection failed: {e}")
             context.unavailable.append("screen")
+
+    async def _from_runtime(self, context: Context) -> None:
+        """Read live perception state rather than taking a fresh screenshot."""
+        reading = await self.perception.read_screen()
+        state = reading.get("state") or {}
+
+        context.active_window = state.get("window_title")
+        context.active_application = state.get("active_app")
+        context.screen_observation = reading.get("observation", "")
+        context.attention = (
+            self.perception.governor.attention.value
+            if hasattr(self.perception, "governor")
+            else None
+        )
+
+        delta = reading.get("delta")
+        if delta and delta.get("description") != "Nothing has changed on screen.":
+            context.screen_delta = delta.get("description")
+
+        presence = getattr(self.perception, "presence", None)
+        if presence is not None and hasattr(presence, "state"):
+            context.presence = presence.state.to_dict()
+
+        voice = getattr(self.perception, "voice", None)
+        if voice is not None:
+            context.voice_state = voice.state.value
 
     async def _collect_memory(self, context: Context, request: Optional[str]) -> None:
         if self.memory is None or not request:

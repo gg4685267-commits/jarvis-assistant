@@ -26,6 +26,7 @@ from ..tools.registry import ToolRegistry
 from ..tools.runner import ToolRunner
 from ..verification.verifier import Verifier
 from .engine import TaskEngine
+from ..habits import HabitLearner
 from ..workflows import WorkflowRecorder, WorkflowStore
 from .store import TaskStore
 from .task import Task
@@ -100,6 +101,11 @@ class ActionEngine:
         self.task_store = TaskStore(root / "data" / "tasks.db")
         self.workflows = WorkflowStore(root / "data" / "workflows.db")
         self.recorder = WorkflowRecorder(self.workflows, memory=self.memory)
+        self.habits = HabitLearner(root / "data" / "habits.db", memory=self.memory)
+
+        # Perception is the live world-state source when one is supplied; the
+        # context engine reads it instead of taking its own screenshots.
+        self.perception = perception
         self.context_engine = ContextEngine(
             memory=self.memory,
             perception=perception,
@@ -243,6 +249,17 @@ class ActionEngine:
             logger.debug(f"emit failed: {e}")
 
     # ---- recall ------------------------------------------------------------
+
+    async def read_screen(self) -> dict:
+        """Answer a "what is on my screen?" style question from live state."""
+        if self.perception is None or not hasattr(self.perception, "read_screen"):
+            return {"summary": "screen perception is not running", "observation": ""}
+        return await self.perception.read_screen()
+
+    def what_changed(self, seconds: float = 60.0) -> str:
+        if self.perception is None or not hasattr(self.perception, "what_changed"):
+            return "screen perception is not running"
+        return self.perception.what_changed(seconds)
 
     async def what_was_i_doing(self, hours: int = 12) -> dict:
         """Reconstruct recent work from timeline, tasks, memory and context."""
