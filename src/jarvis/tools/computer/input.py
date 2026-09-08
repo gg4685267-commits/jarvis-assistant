@@ -318,13 +318,41 @@ class ClipboardTool(Tool):
     category = "computer"
     requires = ("pyperclip",)
 
+    #: The Windows clipboard is a single global lock that any process can hold.
+    #: A browser or editor grabbing it for a few milliseconds is normal, not an
+    #: error, so contention is retried rather than reported as failure.
+    _RETRIES = 5
+    _BACKOFF = 0.08
+
+    @classmethod
+    async def _with_clipboard(cls, operation, what: str):
+        """Run a clipboard operation, waiting out whoever else holds the lock."""
+        import pyperclip
+
+        last: Exception | None = None
+        for attempt in range(cls._RETRIES):
+            try:
+                return operation()
+            except Exception as e:  # pyperclip raises its own exception type
+                last = e
+                if "OpenClipboard" not in str(e) and "clipboard" not in str(e).lower():
+                    raise
+                await asyncio.sleep(cls._BACKOFF * (attempt + 1))
+
+        raise ToolError(
+            f"could not {what}: another application is holding the clipboard "
+            f"({type(last).__name__})"
+        )
+
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         import pyperclip
 
         action = str(args["action"]).lower()
 
         if action == "read":
-            content = pyperclip.paste() or ""
+            content = await self._with_clipboard(
+                lambda: pyperclip.paste() or "", "read the clipboard"
+            )
             return ToolResult.success(
                 self.name,
                 output=content,
@@ -340,8 +368,13 @@ class ClipboardTool(Tool):
                     self.name, output=text, observation="would write to clipboard"
                 )
 
-            pyperclip.copy(str(text))
-            if pyperclip.paste() != str(text):
+            await self._with_clipboard(
+                lambda: pyperclip.copy(str(text)), "write to the clipboard"
+            )
+            written = await self._with_clipboard(
+                lambda: pyperclip.paste(), "verify the clipboard"
+            )
+            if written != str(text):
                 raise ToolError("clipboard did not accept the text")
 
             return ToolResult.success(

@@ -27,13 +27,28 @@ class StepStatus(str, Enum):
 
 
 class TaskStatus(str, Enum):
+    """Where a task is. A long task is rarely simply "running": it spends most
+    of its life waiting for something, and saying which thing is what lets the
+    user (and the runtime) decide whether to wait, steer, or intervene."""
+
     PENDING = "pending"
     PLANNING = "planning"
     RUNNING = "running"
+    WAITING_FOR_TOOL = "waiting_for_tool"
+    WAITING_FOR_USER = "waiting_for_user"
     AWAITING_APPROVAL = "awaiting_approval"
+    STEERED = "steered"
+    RECOVERING = "recovering"
+    PAUSED = "paused"
     SUCCEEDED = "succeeded"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+    @property
+    def active(self) -> bool:
+        return self not in (
+            TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.CANCELLED
+        )
 
 
 @dataclass
@@ -80,8 +95,23 @@ class Step:
 
 
 @dataclass
+class Steer:
+    """A correction the user gave while the task was already running."""
+
+    instruction: str
+    at: datetime = field(default_factory=datetime.now)
+    applied_at_step: int = 0
+    outcome: str = "pending"
+
+
+@dataclass
 class Task:
-    """A user request being carried out."""
+    """A user request being carried out.
+
+    Carries its own goal and constraints rather than relying on the prompt that
+    started it, so a restart - or a correction halfway through - has something
+    durable to reason about.
+    """
 
     request: str
     id: str = field(default_factory=lambda: str(uuid4())[:8])
@@ -93,6 +123,15 @@ class Task:
     finished_at: Optional[datetime] = None
     error: Optional[str] = None
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    #: What the user is actually trying to achieve, separate from the words
+    #: they used. Survives steering; the request does not.
+    goal: str = ""
+    #: Accumulated restrictions ("only files from this week"). Constraints are
+    #: added by steering and never silently dropped.
+    constraints: List[str] = field(default_factory=list)
+    steering: List[Steer] = field(default_factory=list)
+    #: Set from outside the engine while a task runs; consumed between steps.
+    pending_steer: Optional[str] = None
 
     @property
     def cancelled(self) -> bool:
@@ -125,6 +164,37 @@ class Task:
 
     def cancel(self) -> None:
         self.cancel_event.set()
+
+    @property
+    def completed_work(self) -> List[Step]:
+        """Steps already done. Steering must never discard these."""
+        return [s for s in self.steps if s.status == StepStatus.SUCCEEDED]
+
+    @property
+    def remaining(self) -> List[Step]:
+        return [s for s in self.steps if s.status == StepStatus.PENDING]
+
+    def steer(self, instruction: str) -> Steer:
+        """Queue a correction. Applied between steps, not mid-action."""
+        self.pending_steer = instruction
+        record = Steer(
+            instruction=instruction, applied_at_step=len(self.completed_work)
+        )
+        self.steering.append(record)
+        return record
+
+    def brief(self) -> str:
+        """What the planner needs to continue this task, and nothing more."""
+        lines = [f"Goal: {self.goal or self.request}"]
+        if self.constraints:
+            lines.append("Constraints: " + "; ".join(self.constraints))
+        done = self.completed_work
+        if done:
+            lines.append(
+                "Already done: "
+                + "; ".join(f"{s.intent} [{s.tool}]" for s in done[-6:])
+            )
+        return "\n".join(lines)
 
     def start(self) -> None:
         self.status = TaskStatus.RUNNING

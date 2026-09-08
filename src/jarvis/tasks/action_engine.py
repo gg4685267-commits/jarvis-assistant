@@ -251,6 +251,33 @@ class ActionEngine:
 
     # ---- recall ------------------------------------------------------------
 
+    def steer(self, task_id: str, instruction: str):
+        """Correct a task while it is running.
+
+        Returns the task so the caller can see what was preserved. Steering a
+        finished task is refused rather than silently ignored - the user needs
+        to know their correction arrived too late to matter.
+        """
+        task = self.engine.get(task_id)
+        if task is None:
+            raise KeyError(f"no task {task_id}")
+        if not task.status.active:
+            raise ValueError(
+                f"task {task_id} already {task.status.value}; nothing left to steer"
+            )
+
+        # The engine replans through the planner, which is built lazily.
+        if self.engine.planner is None and self.llm is not None:
+            self.engine.planner = self.planner
+
+        task.steer(instruction)
+        logger.info(f"Steer queued for {task_id}: {instruction!r}")
+        return task
+
+    def active_tasks(self) -> List[Task]:
+        """Tasks still running - what a bare "stop" or correction refers to."""
+        return [t for t in self.engine.tasks.values() if t.status.active]
+
     async def read_screen(self) -> dict:
         """Answer a "what is on my screen?" style question from live state."""
         if self.perception is None or not hasattr(self.perception, "read_screen"):

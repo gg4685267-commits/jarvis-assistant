@@ -10,6 +10,7 @@ from typing import List, Optional
 
 from .base import Tool
 from .browser.session import BrowserSession
+from .apps import app_tools
 from .browser.tools import browser_tools
 from .computer.apps import (
     CloseApplicationTool,
@@ -91,7 +92,8 @@ def all_tools(
     tools = computer_tools() + file_tools() + terminal_tools() + document_tools()
     tools.append(SummarizeTool(llm=llm, perception=perception))
     if include_browser:
-        tools += browser_tools(browser_session)
+        # App skills ride on the same browser session.
+        tools += browser_tools(browser_session) + app_tools(browser_session)
     return tools
 
 

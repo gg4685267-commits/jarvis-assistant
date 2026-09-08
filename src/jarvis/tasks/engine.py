@@ -49,6 +49,7 @@ class TaskEngine:
         memory=None,
         store=None,
         metrics=None,
+        planner=None,
     ):
         self.runner = runner
         self.verifier = verifier or Verifier()
@@ -62,6 +63,8 @@ class TaskEngine:
         self.memory = memory
         self.store = store
         self.metrics = metrics
+        #: Used only to replan the remainder after a mid-task correction.
+        self.planner = planner
         self.context: Optional[Dict[str, Any]] = None
         #: Destructive tools are never auto-repaired, for the same reason they
         #: are never auto-retried: the failure may have partially applied.
@@ -133,13 +136,26 @@ class TaskEngine:
         )
 
         try:
-            for step in task.steps:
+            # Indexed rather than iterated: steering replaces the tail of
+            # task.steps, and a `for` loop would keep walking the list it
+            # started with, silently executing the plan the user just changed.
+            position = 0
+            while position < len(task.steps):
                 if task.cancelled:
                     self._mark_remaining_skipped(task)
                     task.mark_cancelled()
                     self._audit("task_cancelled", task)
                     return await self._finish(task, EventType.TASK_CANCELLED)
 
+                # Corrections land between steps, never mid-action: half a
+                # click cannot be re-aimed, and a step that already ran is
+                # history rather than something to reconsider.
+                if task.pending_steer:
+                    await self._apply_steer(task)
+                    continue
+
+                step = task.steps[position]
+                position += 1
                 await self._run_step(task, step)
 
                 if step.status != StepStatus.SUCCEEDED:
@@ -326,6 +342,90 @@ class TaskEngine:
             self.logger.info(
                 f"Retrying step {step.index + 1} ({step.tool}), attempt {attempt + 1}"
             )
+
+    async def _apply_steer(self, task: Task) -> None:
+        """Fold a mid-task correction in without discarding finished work.
+
+        The naive response to "actually, only this week's files" is to start
+        over. That throws away real actions - a file already written, a page
+        already opened - and often repeats side effects. Instead the correction
+        becomes a constraint, completed steps stay completed, and only the
+        unstarted remainder is replanned.
+
+        Replanning needs the planner. Without one the constraint is still
+        recorded, so the task carries the user's intent even if it cannot act
+        on it, and the record says so honestly.
+        """
+        instruction = task.pending_steer
+        task.pending_steer = None
+        if not instruction:
+            return
+
+        # A steer can arrive by any route - the public API, a voice command, or
+        # a direct field write. Make sure it is on the record either way, so
+        # the task history never shows a constraint that appeared from nowhere.
+        if task.steering and task.steering[-1].outcome == "pending":
+            record = task.steering[-1]
+        else:
+            from .task import Steer
+
+            record = Steer(
+                instruction=instruction,
+                applied_at_step=len(task.completed_work),
+            )
+            task.steering.append(record)
+
+        previous_status, task.status = task.status, TaskStatus.STEERED
+        task.constraints.append(instruction)
+        done, remaining = task.completed_work, task.remaining
+
+        self.logger.info(
+            f"Steering {task.id}: {instruction!r} "
+            f"({len(done)} step(s) kept, {len(remaining)} to replan)"
+        )
+        self._audit("task_steered", task, detail=instruction)
+
+        replanned = 0
+        if self.planner is not None and remaining:
+            try:
+                _, fresh = await self.planner.plan(
+                    f"{instruction}\n\nContinue this task.", task.brief()
+                )
+                # Renumber onto the end of the work already done, so indices
+                # stay meaningful and the verifier keeps its ordering.
+                offset = len(task.steps) - len(remaining)
+                for position, step in enumerate(fresh):
+                    step.index = offset + position
+                task.steps = task.steps[:offset] + fresh
+                replanned = len(fresh)
+            except Exception as e:
+                self.logger.warning(f"could not replan after steering: {e}")
+                if record:
+                    record.outcome = f"constraint recorded; replan failed ({e})"
+
+        if record and record.outcome == "pending":
+            record.outcome = (
+                f"kept {len(done)} step(s), replanned {replanned}"
+                if replanned
+                else f"kept {len(done)} step(s); constraint recorded"
+            )
+
+        task.status = previous_status
+        self._snapshot(task)
+
+        from ..events.bus import EventType
+
+        await self._emit(
+            EventType.TASK_STEERED,
+            {
+                "instruction": instruction,
+                "kept_steps": len(done),
+                "replanned_steps": replanned,
+                "constraints": list(task.constraints),
+                "outcome": record.outcome if record else "",
+            },
+            task,
+        )
 
     async def _recover(self, task: Task, step: Step, ctx, verification=None) -> bool:
         """Diagnose a failed step and try one alternative route to the goal.
