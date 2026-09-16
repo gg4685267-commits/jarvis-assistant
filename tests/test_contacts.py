@@ -289,3 +289,28 @@ async def test_an_unclassifiable_request_is_not_used_as_training_data(tmp_path):
     )
 
     assert [i for _, i in engine.reflex.samples if i is Intent.UNKNOWN] == []
+
+
+def test_a_two_token_alias_asks_rather_than_drafting_a_mangled_body():
+    """The classifier takes ONE token as the recipient, and that is load-bearing.
+
+    "whatsapp mata shri hello" extracts person="mata", message="shri hello".
+    The two-token alias therefore cannot resolve through the bare phrasing,
+    and the right outcome is the question - not a draft to the right person
+    carrying a body with her own name eaten into it.
+
+    Adding "mata" as a single-token alias would "fix" the resolution and
+    introduce exactly that bug, so it is deliberately absent from the book.
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    if not (root / DEFAULT_PATH).exists():  # pragma: no cover - optional file
+        pytest.skip("no contact book configured in this copy")
+
+    router = FastPathRouter(people=load_contacts(root))
+
+    assert router.route("whatsapp mata shri hello").tier is Tier.CLARIFY
+    # The single-token aliases are the ones that actually work end to end.
+    assert router.route("message mummy hi").tier is Tier.GATED
+    assert router.route("text mataji I am coming").recipient == "Mata Sri"

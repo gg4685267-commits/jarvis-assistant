@@ -497,7 +497,7 @@ unsaved work) and so is `copy_text` (the clipboard has one slot).
 
 ## Wiring cycle (2026-09-16) - two built things finally called
 
-Full suite **1582 passed, 23 deselected** (1561 + 21 in `tests/test_contacts.py`).
+Full suite **1583 passed, 23 deselected** (1561 + 22 in `tests/test_contacts.py`).
 
 Both subsystems wired here already existed, were tested, and were reached by
 nothing in `src/`. A grep settled it: `PersonRegistry(` and the reflex arc's
@@ -532,6 +532,15 @@ intended recipient, aliased across both spellings seen in practice
 changes nothing about authority: `send_message` stays `always_confirm`,
 `RiskLevel.HIGH`, and `SEND_MESSAGE` can never reach DIRECT - a test asserts
 that with the recipient fully resolved.
+
+**A measured limit of the aliases, found by running them.** The bare
+phrasing takes a *single token* as the recipient, so `mummy` and `mataji`
+resolve end to end but `whatsapp mata shri hello` extracts
+person="mata", message="shri hello" and comes back as a question. Adding
+"mata" as a single-token alias would make it resolve - and would draft a
+message whose body is "shri hello", her own name eaten into the text. The
+question is the better outcome, so "mata" is deliberately *not* an alias
+and a test pins that.
 
 ### The reflex arc (`ActionEngine.execute`)
 
