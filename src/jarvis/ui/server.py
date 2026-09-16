@@ -33,6 +33,8 @@ convenient.
 
 import asyncio
 import logging
+import time
+from pathlib import Path
 from typing import Any, Optional
 
 from ..fastpath.latency import LatencyTracker
@@ -53,6 +55,7 @@ def create_app(
     hub: Optional[TelemetryHub] = None,
     latency: Optional[LatencyTracker] = None,
     bus: Any = None,
+    root: Optional[Path] = None,
 ):
     """Build the FastAPI app. Imported lazily so the runtime never needs it.
 
@@ -70,6 +73,7 @@ def create_app(
     app.state.hub = hub
     app.state.latency = latency
     app.state.bus = bus
+    app.state.root = Path(root) if root is not None else Path.cwd()
 
     @app.get("/health")
     async def health() -> JSONResponse:
@@ -87,6 +91,87 @@ def create_app(
     async def latency_summary() -> JSONResponse:
         """count/p50/p95/mean/max per span, straight from the tracker."""
         return JSONResponse({"spans": latency.summary()})
+
+    @app.get("/api/vitals")
+    async def vitals() -> JSONResponse:
+        """Machine state, read live.
+
+        Only what this OS actually exposes. Windows gives psutil no
+        `sensors_temperatures`, so there is no temperature here - a HUD
+        showing a plausible number it did not measure is worse than a HUD
+        with one fewer gauge.
+        """
+        try:
+            import psutil
+        except ImportError:
+            return JSONResponse({"available": False, "reason": "psutil not installed"})
+
+        memory = psutil.virtual_memory()
+        disk = psutil.disk_usage(str(Path.home().anchor or "/"))
+        net = psutil.net_io_counters()
+        battery = psutil.sensors_battery()
+
+        return JSONResponse(
+            {
+                "available": True,
+                "cpu_percent": psutil.cpu_percent(interval=None),
+                "cpu_cores": psutil.cpu_count(),
+                "cpu_per_core": psutil.cpu_percent(interval=None, percpu=True),
+                "memory": {
+                    "percent": memory.percent,
+                    "used_gb": round(memory.used / 1e9, 2),
+                    "total_gb": round(memory.total / 1e9, 2),
+                },
+                "disk": {
+                    "percent": disk.percent,
+                    "used_gb": round(disk.used / 1e9, 1),
+                    "total_gb": round(disk.total / 1e9, 1),
+                },
+                "net": {
+                    "sent_mb": round(net.bytes_sent / 1e6, 1),
+                    "recv_mb": round(net.bytes_recv / 1e6, 1),
+                },
+                "battery": None if battery is None else {
+                    "percent": round(battery.percent),
+                    "plugged": bool(battery.power_plugged),
+                },
+                "uptime_seconds": round(time.time() - psutil.boot_time()),
+                "processes": len(psutil.pids()),
+            }
+        )
+
+    @app.get("/api/windows")
+    async def windows(limit: int = 8) -> JSONResponse:
+        """Where the operator's attention actually went, from focus history."""
+        try:
+            from ..perception.windows import FocusHistory, read_foreground
+
+            history = FocusHistory(str(app.state.root / "data" / "windows.db"))
+            totals = history.totals()
+            top = sorted(totals.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+            current = read_foreground()
+            return JSONResponse(
+                {
+                    "available": True,
+                    "current": None if current is None else {
+                        "process": current.process,
+                        "title": current.title,
+                    },
+                    "top": [{"process": p, "seconds": round(s)} for p, s in top],
+                    "recent": [
+                        {
+                            "process": s.process,
+                            "title": s.title,
+                            "seconds": round(s.seconds),
+                            "started": s.started.isoformat(timespec="seconds"),
+                        }
+                        for s in history.recent(limit)
+                    ],
+                }
+            )
+        except Exception as e:
+            logger.debug(f"window history unavailable: {e}")
+            return JSONResponse({"available": False, "reason": str(e)})
 
     @app.websocket("/ws/telemetry")
     async def telemetry(socket: WebSocket) -> None:
@@ -186,6 +271,7 @@ def main() -> None:  # pragma: no cover - entry point
     args = parser.parse_args()
 
     hub = get_hub()
+    hub_latency = LatencyTracker()
     if args.demo:
         asyncio.get_event_loop_policy().new_event_loop()
         import threading
@@ -195,12 +281,23 @@ def main() -> None:  # pragma: no cover - entry point
         def pump() -> None:
             phases = [Phase.PERCEIVE, Phase.REASON, Phase.MUTATE, Phase.IDLE]
             intents = ["open_app", "play", "send_message", "read_screen"]
+            tracker = hub_latency
             while True:
+                # Record into the same tracker /api/latency reads, so demo
+                # mode exercises the span panel too rather than leaving it
+                # empty and making the HUD look broken.
+                measured = {
+                    "intent_detection": random.uniform(0.008, 0.05),
+                    "route_decision": random.uniform(0.004, 0.02),
+                    "tool_dispatch": random.uniform(0.4, 3.0),
+                }
+                for name, ms in measured.items():
+                    tracker.record(name, ms)
                 hub.publish(
                     random.choice(phases),
                     intent=random.choice(intents),
                     tier="direct",
-                    spans={"intent_detection": random.uniform(0.008, 0.05)},
+                    spans=measured,
                     detail="demo",
                 )
                 _time.sleep(0.1)
@@ -209,7 +306,7 @@ def main() -> None:  # pragma: no cover - entry point
         print("demo telemetry running")
 
     print(f"HUD backend on http://{args.host}:{args.port}  ws://{args.host}:{args.port}/ws/telemetry")
-    serve(host=args.host, port=args.port, hub=hub)
+    serve(host=args.host, port=args.port, hub=hub, latency=hub_latency)
 
 
 if __name__ == "__main__":  # pragma: no cover

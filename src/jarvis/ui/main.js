@@ -77,7 +77,20 @@ function createWindow() {
 
   setClickThrough(true);
 
-  hudWindow.loadURL(IS_DEV ? DEV_URL : `file://${path.join(__dirname, 'app/dist/index.html')}`);
+  const BUILT = path.join(__dirname, 'app', 'dist', 'index.html');
+
+  // Prefer the dev server, but fall back to the built bundle rather than
+  // sitting on Chromium's error page. `electron ../main.js` is not
+  // "packaged", so without this, starting the shell without Vite running
+  // shows a blank overlay and looks like the HUD itself is broken.
+  hudWindow.webContents.on('did-fail-load', (_event, code, description, url) => {
+    if (url === BUILT || url.startsWith('file://')) return; // already fell back
+    console.warn(`HUD could not load ${url} (${code} ${description}); using built bundle`);
+    hudWindow.loadFile(BUILT).catch((e) => console.error('no built bundle either:', e.message));
+  });
+
+  if (IS_DEV) hudWindow.loadURL(DEV_URL);
+  else hudWindow.loadFile(BUILT);
 
   hudWindow.on('closed', () => {
     hudWindow = null;
