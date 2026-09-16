@@ -32,8 +32,13 @@ from ..workflows import WorkflowRecorder, WorkflowStore
 from .store import TaskStore
 from .task import Step, Task
 from ..control.channels import build_controller
+from ..fastpath.intents import Intent
 from ..fastpath.latency import LatencyTracker
 from ..fastpath.router import FastPathRouter, Tier
+from ..graph.contacts import load_contacts
+from ..graph.people import PersonRegistry
+from ..reflex.engine import ReflexEngine
+from ..reflex.vector import ReflexState
 from ..taste.context import PreferenceContext
 from ..taste.model import PreferenceStore
 from ..taste.observer import BehaviourObserver
@@ -56,6 +61,7 @@ class ActionEngine:
         bus=None,
         perception=None,
         enable_memory: bool = True,
+        people: Optional[PersonRegistry] = None,
     ):
         root = Path(project_root or Path.cwd())
         self.root = root
@@ -112,8 +118,21 @@ class ActionEngine:
         # The fast path answers routine commands with no model call at all;
         # the latency tracker is what proves it. Taste sits above memory and
         # only ever adds a compact, relevant block to the planner's context.
-        self.fastpath = FastPathRouter()
+        #
+        # The contact book is attached only when it actually holds someone.
+        # An empty book resolves every name to UNKNOWN, which would turn each
+        # "message X" into "I don't have a contact called X" - a confident
+        # refusal built from no information. With no contacts configured the
+        # router keeps its old behaviour and lets the planner try.
+        self.people = load_contacts(root) if people is None else people
         self.latency = LatencyTracker()
+        self.fastpath = FastPathRouter(people=self.people or None)
+
+        # The reflex arc observes every request and predicts nothing until it
+        # has been trained. Wiring it now is what starts collecting the real
+        # `confirm()` data that training needs; it holds no tool registry and
+        # cannot execute anything it guesses.
+        self.reflex = ReflexEngine(tracker=self.latency)
         self.taste = PreferenceStore(db_path=str(root / "data" / "taste.db"))
         self.taste_observer = BehaviourObserver(self.taste)
         self.taste_context = PreferenceContext(self.taste)
@@ -193,11 +212,32 @@ class ActionEngine:
         self.engine.tasks[task.id] = task
         started = time.perf_counter()
 
+        # The reflex arc sees the request before anything is decided about it.
+        # Untrained it returns None and costs a vector build; trained it warms
+        # whatever it expects to be needed. Either way it never acts.
+        reflex_state = self._reflex_state(request)
+        try:
+            self.reflex.observe(reflex_state)
+        except Exception as e:
+            logger.debug(f"reflex observation skipped: {e}")
+
         # Deterministic first: a known intent with a registered tool never
         # waits on context assembly or a model. Everything else still goes
         # through the same engine, verifier and permission gate below.
         with self.latency.span("intent_detection"):
             route = self.fastpath.route(request, known_workflows=self._workflow_names())
+
+        # What the classifier settled on is the training signal. It is the
+        # classifier's label, not proven ground truth - a net trained on it
+        # learns to anticipate the regex layer, which is the point (it is the
+        # thing being pre-warmed) but is not the same as learning the user.
+        # UNKNOWN is excluded because `vector.LABELS` has no slot for it.
+        if route.intent is not Intent.UNKNOWN:
+            try:
+                self.reflex.confirm(route.intent, reflex_state)
+            except Exception as e:
+                logger.debug(f"reflex confirmation skipped: {e}")
+
         if (
             route.tier is Tier.DIRECT
             and route.tool_name
@@ -317,6 +357,23 @@ class ActionEngine:
             return [w.name for w in self.workflows.all()]
         except Exception:
             return []
+
+    def _reflex_state(self, request: str) -> ReflexState:
+        """A snapshot for the reflex arc, cheap enough to sit on the fast path.
+
+        Only already-cached perception is read - the last screen observation
+        the governor happened to take. Taking a fresh screenshot here would
+        cost more than everything the fast path saves, to fill one slot of a
+        49-wide vector.
+        """
+        app = ""
+        try:
+            world = getattr(self.perception, "world", None)
+            screen = getattr(world, "screen", None) if world is not None else None
+            app = getattr(screen, "active_app", "") or ""
+        except Exception:
+            app = ""
+        return ReflexState(active_app=str(app), utterance_prefix=request[:40])
 
     def _observe_taste(self, task: Task) -> None:
         """Verified successes are evidence of taste; failures teach nothing."""
