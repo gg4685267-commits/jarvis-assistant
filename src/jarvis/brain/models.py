@@ -375,6 +375,144 @@ class OpenAIProvider(Provider):
         )
 
 
+class ProviderTimeout(TimeoutError):
+    """A remote provider took longer than it is allowed to.
+
+    Raised rather than returned so `ModelRouter.complete` marks the provider
+    down and tries the next one - the failover path that already exists.
+    A "mock error state" that looked like a completion would be worse than
+    the timeout: the planner cannot tell a fabricated answer from a real one,
+    and would build a plan on it.
+    """
+
+
+class OpenRouterProvider(Provider):
+    """Many vendors' models behind one OpenAI-compatible endpoint.
+
+    The model is read from configuration rather than hardcoded. OpenRouter's
+    catalog is the product - ids appear, move and retire on their own
+    schedule - so a constant here becomes a 404 that looks like an outage.
+    With no model configured the provider reports MISCONFIGURED and names the
+    variable to set, instead of guessing an id that may not exist today.
+    """
+
+    name = "openrouter"
+    local = False
+    capabilities = (Capability.TEXT,)
+
+    #: Ceiling for one remote call. Past this the request has already failed
+    #: as far as a person is concerned, and holding the turn open only delays
+    #: the fallback to a provider that might answer.
+    REQUEST_TIMEOUT_SECONDS = 45.0
+
+    #: Bound on the network handshake specifically, so an unreachable host
+    #: fails in seconds rather than occupying the whole request budget.
+    CONNECT_TIMEOUT_SECONDS = 5.0
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model: str = "",
+        base_url: str = "https://openrouter.ai/api/v1",
+        timeout: Optional[float] = None,
+    ):
+        self.api_key = api_key if api_key is not None else os.getenv("OPENROUTER_API_KEY", "")
+        self.model = model or os.getenv("OPENROUTER_MODEL", "")
+        self.base_url = base_url
+        self.timeout = float(timeout or self.REQUEST_TIMEOUT_SECONDS)
+        self._client = None
+
+    def _get_client(self):
+        if self._client is None:
+            import httpx
+            from openai import AsyncOpenAI
+
+            self._client = AsyncOpenAI(
+                api_key=self.api_key,
+                base_url=self.base_url,
+                timeout=httpx.Timeout(
+                    self.timeout, connect=self.CONNECT_TIMEOUT_SECONDS
+                ),
+                max_retries=0,  # the router's failover is the retry
+            )
+        return self._client
+
+    async def available(self) -> bool:
+        return (await self.status()) is Status.AVAILABLE
+
+    async def status(self) -> Status:
+        """Checked from configuration alone - no network call.
+
+        Every other cloud provider here probes the same way. A status() that
+        opened a connection would put a remote round trip on the startup path
+        of a system whose whole design is to avoid exactly that.
+        """
+        if not self.api_key:
+            self.detail = "OPENROUTER_API_KEY is not set"
+            return Status.MISCONFIGURED
+        if not self.api_key.startswith("sk-or-"):
+            self.detail = "OPENROUTER_API_KEY does not look like an OpenRouter key"
+            return Status.MISCONFIGURED
+        if not self.model:
+            self.detail = "OPENROUTER_MODEL is not set (no default is guessed)"
+            return Status.MISCONFIGURED
+        self.detail = f"key present, model {self.model}"
+        return Status.AVAILABLE
+
+    async def complete(
+        self,
+        messages: List[Message],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+        **options: Any,
+    ) -> Completion:
+        import asyncio
+        import time
+
+        started = time.perf_counter()
+        kwargs: Dict[str, Any] = {
+            "model": self.model,
+            "messages": [{"role": m.role, "content": m.content} for m in messages],
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if tools:
+            kwargs["tools"] = tools
+
+        try:
+            response = await asyncio.wait_for(
+                self._get_client().chat.completions.create(**kwargs),
+                timeout=self.timeout,
+            )
+        except asyncio.TimeoutError as e:
+            raise ProviderTimeout(
+                f"openrouter did not answer within {self.timeout:.0f}s "
+                f"(model {self.model})"
+            ) from e
+
+        usage = getattr(response, "usage", None)
+        choices = getattr(response, "choices", None) or []
+        if not choices:
+            # OpenRouter returns an error body with a 200 when an upstream
+            # vendor refuses. Treating that as an empty answer would hand the
+            # planner a blank plan and call it success.
+            raise ModelUnavailable(
+                f"openrouter returned no choices for {self.model}: "
+                f"{getattr(response, 'error', '') or 'no detail given'}"
+            )
+
+        return Completion(
+            text=choices[0].message.content or "",
+            provider=self.name,
+            model=self.model,
+            tier=Tier.DEEP,
+            latency_ms=(time.perf_counter() - started) * 1000,
+            tokens_in=getattr(usage, "prompt_tokens", None),
+            tokens_out=getattr(usage, "completion_tokens", None),
+        )
+
+
 class ModelRouter:
     """Chooses a provider per request and reports what it chose."""
 
@@ -657,4 +795,19 @@ def build_default_router(bus=None, config=None) -> ModelRouter:
     router.register(LMStudioProvider(base_url=base_url, model=model))
     router.register(AnthropicProvider())
     router.register(OpenAIProvider())
+
+    # OpenRouter last: it is the broadest fallback, not a preference. With no
+    # key or no model configured it reports MISCONFIGURED and never enters
+    # the candidate list, so registering it unconditionally costs nothing.
+    if config is not None:
+        settings = config.get_openrouter_config()
+        router.register(
+            OpenRouterProvider(
+                api_key=settings["api_key"],
+                model=settings["model"],
+                base_url=settings["base_url"],
+            )
+        )
+    else:
+        router.register(OpenRouterProvider())
     return router

@@ -73,6 +73,19 @@ class Config:
             "model": self.get("LM_STUDIO_MODEL", "qwen2.5-7b-instruct"),
         }
 
+    def get_openrouter_config(self) -> Dict[str, str]:
+        """OpenRouter settings, read from the same `.env` as everything else.
+
+        The model is configuration rather than a constant because OpenRouter's
+        whole point is that the model is a routing decision: the catalog moves
+        weekly, and a hardcoded id becomes a 404 without warning.
+        """
+        return {
+            "api_key": os.environ.get("OPENROUTER_API_KEY", ""),
+            "base_url": self.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"),
+            "model": self.get("OPENROUTER_MODEL", ""),
+        }
+
     def get_voice_config(self) -> Dict[str, Any]:
         """Get voice configuration."""
         return {

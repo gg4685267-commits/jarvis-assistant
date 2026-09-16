@@ -495,6 +495,94 @@ an utterance, on the 30% of utterances that warm at all.
 excluded from `SPECULATABLE` despite being DIRECT (closing an editor can lose
 unsaved work) and so is `copy_text` (the clipboard has one slot).
 
+## Phase 3 (2026-09-16) - OpenRouter, and the first real workspace telemetry
+
+Full suite **1633 passed, 28 deselected, 53.7s** (1600 + 13 OpenRouter + 20
+window tracking). Two hardware-marked tests added, both run and passing.
+
+### OpenRouter provider (`brain/models.py`)
+
+`OpenRouterProvider` alongside the existing three. Registered
+unconditionally in `build_default_router` because an unconfigured one costs
+nothing: it reports MISCONFIGURED and never enters the candidate list.
+
+**The model is configuration, not a constant.** `OPENROUTER_MODEL` with no
+default, and MISCONFIGURED when unset. OpenRouter's catalog *is* the
+product - ids appear, move and retire on their own schedule - so a
+hardcoded id eventually becomes a 404 that reads like an outage. Guessing
+one would trade a clear error for a confusing one.
+
+**`status()` makes no network call**, matching the other cloud providers.
+A status check that opened a connection would put a remote round trip on
+the startup path of a system built to avoid exactly that.
+
+**The latency guard raises; it does not fabricate.** `REQUEST_TIMEOUT_SECONDS`
+(45) bounds the call, `CONNECT_TIMEOUT_SECONDS` (5) bounds the handshake
+separately so an unreachable host fails in seconds instead of eating the
+whole budget, and `max_retries=0` leaves retrying to the router that already
+does it. On expiry it raises `ProviderTimeout`, which `ModelRouter.complete`
+already handles: mark the provider down, try the next one. A "mock error
+state" shaped like a completion would be worse than the timeout - the
+planner cannot tell a fabricated answer from a real one and would plan on it.
+
+**A 200 with no choices is an error, not an empty answer.** OpenRouter
+returns an error body with a 200 status when an upstream vendor refuses;
+passing that through as empty text would hand the planner a blank plan and
+call it success.
+
+*On Section 1.3 of the directive:* streaming model output does not go into
+`fastpath/`. The fast path classifies what the **user** said, before any
+model is called - that is what makes it cost 12 us. `reflex/stream.py`
+already does the streaming-transcript case. There is no serialization
+overhead to remove because there is no such pipe, and building one would
+invert the design.
+
+### Workspace telemetry (`perception/windows.py`)
+
+The first thing in this project that records what actually happens on this
+machine. `reflex/`, `predict/` and `optimize/` were all built against
+synthetic data; this is the history they were missing.
+
+**Sessions, not samples.** Sampling at 1 Hz for eight hours is 28,800 rows
+saying "still VS Code". `FocusTracker` collapses a run into one row - what
+had focus, when it took it, how long it held - so "how long was I in Slack"
+is one query and a year of history stays small. A change shorter than
+`MIN_SESSION_SECONDS` (1.0) is alt-tab passing through, not use, and is
+dropped.
+
+**Privacy is structural, not a setting.** No contents, no keystrokes, no
+screenshots, no URLs - a process name and a title. Titles still leak
+("Re: severance terms.docx"), so `DEFAULT_REDACTIONS` drops the title while
+keeping the process for password managers, banking and private-browsing
+windows. Local SQLite, nothing uploads it.
+
+`FocusHistory` gives `totals()` (seconds per app), `sequences()` (the
+(from, to) transitions `predict/` reasons over), `since()` and `prune()`.
+
+**Measured:** `recent(50)` over **50,000 rows: 1.26 ms** - not the
+"sub-millisecond" the directive assumed, and most of it is building 50
+dataclasses and parsing their timestamps rather than the SQL. Fast enough;
+worth stating accurately.
+
+**A real find from the hardware test.** Reading this machine's actual
+foreground window returned `WindowsTerminal.exe` with U+25D1 in the title,
+and *printing* it raised `UnicodeEncodeError` on a cp1252 console. The read
+and the SQLite round trip were both fine - the crash was on the way to the
+terminal. Anything that logs a raw window title is one emoji away from that.
+
+`FocusTracker` is not yet attached to `perception/runtime.py`'s loop; the
+recorder exists and is tested, wiring it into the running loop is next.
+
+### Not done: Section 3, browser orchestration
+
+`fastpath/` intents are not yet bound to multi-tab operations through
+`scheduler/`. It is the largest of the three and needs real Playwright work
+against a live page - the browser channel is still the piece this project
+has never exercised. Said plainly rather than half-built.
+
+`JARVIS_OFFLINE=1` still shields the suite: neither new module opens a
+socket, and the OpenRouter tests fake the transport entirely.
+
 ## Hardware cycle (2026-09-16) - the barge-in number was measured wrong
 
 The `hardware` suite has **never been run in this project's history**. It was
