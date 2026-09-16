@@ -291,16 +291,14 @@ async def test_an_unclassifiable_request_is_not_used_as_training_data(tmp_path):
     assert [i for _, i in engine.reflex.samples if i is Intent.UNKNOWN] == []
 
 
-def test_a_two_token_alias_asks_rather_than_drafting_a_mangled_body():
-    """The classifier takes ONE token as the recipient, and that is load-bearing.
+def test_a_two_token_alias_now_resolves_with_the_body_intact():
+    """The classifier takes one token; the contact book puts the name back.
 
-    "whatsapp mata shri hello" extracts person="mata", message="shri hello".
-    The two-token alias therefore cannot resolve through the bare phrasing,
-    and the right outcome is the question - not a draft to the right person
-    carrying a body with her own name eaten into it.
-
-    Adding "mata" as a single-token alias would "fix" the resolution and
-    introduce exactly that bug, so it is deliberately absent from the book.
+    "whatsapp mata shri hello" reaches the router as person="mata",
+    message="shri hello". `resplit_recipient` regrows the recipient against
+    registered aliases only, so the recipient becomes "mata shri" and the
+    body stays "hello" - rather than a draft to the right person whose text
+    begins with her own name.
     """
     from pathlib import Path
 
@@ -310,7 +308,140 @@ def test_a_two_token_alias_asks_rather_than_drafting_a_mangled_body():
 
     router = FastPathRouter(people=load_contacts(root))
 
-    assert router.route("whatsapp mata shri hello").tier is Tier.CLARIFY
-    # The single-token aliases are the ones that actually work end to end.
+    decision = router.route("whatsapp mata shri hello")
+
+    assert decision.tier is Tier.GATED
+    assert decision.recipient == "Mata Sri"
+    assert decision.tool_args["text"] == "hello"
+    # The single-token aliases keep working exactly as before.
     assert router.route("message mummy hi").tier is Tier.GATED
     assert router.route("text mataji I am coming").recipient == "Mata Sri"
+
+
+# ---- multi-token recipients ------------------------------------------------
+
+
+def two_person_router(tmp_path):
+    write_book(tmp_path, [
+        {"name": "Mata Sri", "aliases": ["mummy", "mata shri", "mata sri"]},
+        {"name": "Rahul Sharma", "aliases": ["rahul sharma"]},
+    ])
+    return FastPathRouter(people=load_contacts(tmp_path))
+
+
+def test_the_body_keeps_its_punctuation_through_the_resplit(tmp_path):
+    """Normalisation would send "ill be there at 630" - a small daily insult."""
+    decision = two_person_router(tmp_path).route(
+        "whatsapp mata shri I'll be there at 6:30!"
+    )
+
+    assert decision.recipient == "Mata Sri"
+    assert decision.tool_args["text"] == "I'll be there at 6:30!"
+
+
+def test_a_surname_is_taken_when_it_is_a_registered_alias(tmp_path):
+    decision = two_person_router(tmp_path).route("message rahul sharma the file")
+
+    assert decision.recipient == "Rahul Sharma"
+    assert decision.tool_args["text"] == "the file"
+
+
+def test_the_longest_registered_alias_wins(tmp_path):
+    """"mata" alone must not win when "mata shri" is the registered name."""
+    write_book(tmp_path, [
+        {"name": "Mata Sri", "aliases": ["mata", "mata shri"]},
+    ])
+    router = FastPathRouter(people=load_contacts(tmp_path))
+
+    decision = router.route("message mata shri hello")
+
+    assert decision.recipient == "Mata Sri"
+    assert decision.tool_args["text"] == "hello", "the longer alias was not preferred"
+
+
+def test_a_name_with_no_message_asks_instead_of_drafting_nothing(tmp_path):
+    decision = two_person_router(tmp_path).route("message mata shri")
+
+    assert decision.tier is Tier.CLARIFY
+    assert "What should I send to" in decision.question
+    assert decision.model_call_needed is False
+
+
+def test_regrowing_can_correct_a_recipient_but_never_invent_one(tmp_path):
+    """Only registered aliases are candidates, so an unknown name stays unknown."""
+    decision = two_person_router(tmp_path).route("message sandeep kumar hello")
+
+    assert decision.tier is Tier.CLARIFY
+    assert decision.recipient is None
+
+
+def test_ordinary_words_after_a_known_name_are_not_eaten(tmp_path):
+    """"mummy is here" must not become a recipient called "mummy is here"."""
+    decision = two_person_router(tmp_path).route("message mummy is the food ready")
+
+    assert decision.recipient == "Mata Sri"
+    assert decision.tool_args["text"] == "is the food ready"
+
+
+def test_resplit_is_bounded(tmp_path):
+    """The candidate loop is capped, so a long sentence cannot walk the body."""
+    from jarvis.graph.contacts import MAX_RECIPIENT_TOKENS, resplit_recipient
+
+    registry = load_contacts(tmp_path, path=tmp_path / "none.json")
+    lookups = []
+
+    class Counting:
+        def resolve(self, name, **kwargs):
+            lookups.append(name)
+            return registry.resolve(name)
+
+    resplit_recipient(Counting(), "mata", " ".join(["word"] * 40))
+
+    assert len(lookups) == MAX_RECIPIENT_TOKENS
+
+
+# ---- the voice shortcut must still feed the reflex arc ---------------------
+
+
+def test_the_voice_tool_shortcut_carries_the_fastpath_intent():
+    """Without this the fastest path produces no training sample at all."""
+    from jarvis.voice.commands import RouteKind, VoiceCommandRouter
+
+    route = VoiceCommandRouter().route("jarvis open chrome")
+
+    assert route.kind is RouteKind.TOOL
+    assert route.fastpath_intent is Intent.OPEN_APP
+    assert route.model_call_needed is False
+
+
+def test_observe_route_records_a_sample_without_executing(tmp_path):
+    engine = build_engine(tmp_path)
+
+    engine.observe_route("open chrome", Intent.OPEN_APP)
+
+    assert [i for _, i in engine.reflex.samples] == [Intent.OPEN_APP]
+
+
+def test_observe_route_ignores_an_absent_or_unknown_intent(tmp_path):
+    engine = build_engine(tmp_path)
+
+    engine.observe_route("ponder tuesday", None)
+    engine.observe_route("ponder tuesday", Intent.UNKNOWN)
+
+    assert list(engine.reflex.samples) == []
+
+
+@pytest.mark.asyncio
+async def test_the_voice_path_and_the_engine_path_agree(tmp_path):
+    """Both routes into the system must produce the same training label."""
+    from jarvis.voice.commands import VoiceCommandRouter
+
+    engine = build_engine(tmp_path)
+    voice = VoiceCommandRouter(fastpath=engine.fastpath)
+
+    spoken = voice.route("jarvis open chrome")
+    engine.observe_route(spoken.text, spoken.fastpath_intent)
+    await engine.execute("open chrome", context="", use_context_engine=False)
+
+    labels = [i for _, i in engine.reflex.samples]
+    assert labels == [Intent.OPEN_APP, Intent.OPEN_APP]

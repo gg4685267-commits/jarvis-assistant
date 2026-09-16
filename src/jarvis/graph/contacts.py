@@ -119,3 +119,41 @@ def load_contacts(
 
     logger.info("loaded %d contact(s) from %s", len(registry), book)
     return registry
+
+
+#: How many tokens a recipient may span. Four covers "mata shri", "rahul
+#: sharma", "dr anita rao" and the long-form family address; beyond that the
+#: cost is more candidate lookups on the hot path for names nobody uses.
+MAX_RECIPIENT_TOKENS = 4
+
+
+def resplit_recipient(
+    registry: PersonRegistry, person: str, message: str
+) -> Optional[tuple]:
+    """Grow a one-token recipient into the body while a *registered* alias matches.
+
+    The classifier takes a single token as the recipient, because a regex
+    cannot tell a surname from the first word of a sentence. A contact book
+    can: "mata shri" is a name here and "shri hello" is not a message.
+
+    So the split is re-decided against the book, longest match winning, and
+    only against aliases that are actually registered - this can correct a
+    recipient, never invent one. Returns `(recipient, remaining_body)`, or
+    None when no candidate resolves at all.
+
+    The cost is at most `MAX_RECIPIENT_TOKENS` dict lookups, microseconds, so
+    it stays on the fast path rather than becoming a reason to call a model.
+
+    Getting this wrong has a specific, ugly failure: leaving "mata shri
+    hello" split as person="mata" and body="shri hello" drafts a message to
+    the right person whose text begins with her own name.
+    """
+    tokens = message.split()
+    limit = min(MAX_RECIPIENT_TOKENS - 1, len(tokens))
+
+    best: Optional[tuple] = None
+    for take in range(limit + 1):
+        candidate = " ".join([person] + tokens[:take])
+        if registry.resolve(candidate).resolved:
+            best = (candidate, " ".join(tokens[take:]))
+    return best

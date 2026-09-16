@@ -495,6 +495,107 @@ an utterance, on the 30% of utterances that warm at all.
 excluded from `SPECULATABLE` despite being DIRECT (closing an editor can lose
 unsaved work) and so is `copy_text` (the clipboard has one slot).
 
+## Latency cycle (2026-09-16) - the 3 seconds were not where I said they were
+
+Full suite **1600 passed, 23 deselected, 49.4s** - down from **118.4s**, with
+17 tests added. Branch `wire-people-reflex` merged to master first (`7393fff`).
+
+### The correction
+
+The previous cycle blamed the slow tests on the model router probing for
+providers. That was wrong for most of them. `cProfile` on a single
+`ActionEngine` construction with `llm=object()` already supplied - so no
+router probe possible - still showed **3.086 s**, and named the culprit:
+
+```
+3.068s  memory/store.py:40(__init__)
+3.047s  memory/embeddings.py:187(build_embedder)
+3.037s  urllib/request.py:138(urlopen)
+3.015s  {method 'connect' of '_socket.socket'}   ncalls=2
+```
+
+`build_embedder()` probes LM Studio with `urlopen(..., timeout=1.5)`.
+`ncalls=2` is the whole story: `localhost` resolves to both `::1` and
+`127.0.0.1`, nothing listens on either, and each address family waits the
+full timeout. **3.0 s per `MemoryStore`, and a store is built per engine.**
+
+Guessing named the wrong subsystem; the profiler named the right one in one
+run. Roughly a third of the suite's runtime was spent connecting to a port
+that has never been open on this machine.
+
+### The fix, at the source rather than in the tests
+
+- The probe is **cached per process** (`_PROBED`), so a dead port is probed
+  once instead of once per store. `refresh=True` re-probes after starting a
+  server.
+- The **resolved model travels with the verdict**. `LMStudioEmbedder
+  .available()` is what discovers *which* served model embeds; rebuilding
+  from a cached verdict without it would point every later store at no model.
+  Caught by writing the test, not by reading the code.
+- `JARVIS_OFFLINE=1` skips probing entirely. `tests/conftest.py` sets it for
+  the whole session, so **no test opens a socket by accident** - the hard
+  boundary, in one place, rather than a stub sprinkled through every file.
+
+Propagating `llm=object()` across the test files would have fixed almost
+none of this: `test_upgrades.py` already passed it and still paid 3.1 s per
+test.
+
+### Multi-token recipients (`graph/contacts.py`)
+
+`resplit_recipient()` regrows a one-token recipient into the body while a
+*registered* alias still matches, longest winning. "whatsapp mata shri
+hello" now resolves to Mata Sri with the body "hello", where it previously
+had to ask.
+
+It can **correct a recipient, never invent one** - only registered aliases
+are candidates, so "message sandeep kumar hello" still clarifies. Bounded at
+`MAX_RECIPIENT_TOKENS` (4) lookups, and a test counts them. When the longer
+name eats the entire body ("message mata shri") the result is a question,
+not a draft of the empty string.
+
+This is why "mata" stayed out of the contact book: the fix belongs in the
+splitting, not in the alias list. An alias of "mata" would have resolved the
+same sentence while drafting a message whose body began "shri hello".
+
+### The voice shortcut now feeds the reflex arc
+
+`_run_voice_route` sends a resolved DIRECT route straight to `run_tool`,
+bypassing `ActionEngine.execute` - and therefore bypassing `confirm()`. The
+fast path carries the *most frequent* commands, so the net was being denied
+exactly the samples it most needs while collecting only from slow requests.
+
+`VoiceRoute` now carries `fastpath_intent` (distinct from its assistant-level
+`intent`) and `ActionEngine.observe_route()` records the sample. Carried
+rather than re-derived, so the two paths cannot disagree; a test asserts both
+paths produce the same label.
+
+### Measured after the change (3000 iterations each)
+
+| path | p50 | p95 | p99 |
+|---|---|---|---|
+| DIRECT route, no contact book | 0.0125 ms | 0.0146 ms | 0.0375 ms |
+| DIRECT route, book loaded | 0.0123 ms | 0.0139 ms | 0.0361 ms |
+| message, single-token alias | 0.0313 ms | 0.0423 ms | 0.0877 ms |
+| message, multi-token resplit | 0.0431 ms | 0.0678 ms | 0.1239 ms |
+| unknown recipient -> CLARIFY | 0.0183 ms | 0.0222 ms | 0.0524 ms |
+
+Loading the contact book costs the DIRECT path **nothing** (0.0123 vs
+0.0125 ms is noise). The resplit costs ~12 us on the message path only.
+
+### On "as fast as the eye"
+
+Worth stating plainly, because it decides where work should go next. Human
+vision needs roughly **13 ms** to register that an image was present at all
+and **100-150 ms** to recognise what it is. This router decides in
+**0.012 ms**. It is already about four orders of magnitude faster than the
+eye, and has been since the fast-path cycle.
+
+Nothing measurable is left in this layer. What a person actually waits on,
+in order of size: no local model (the blocker below), the external service
+(YouTube: 300-900 ms to results), and the 1-3 s a human spends finishing the
+sentence - which the streaming cycle already measured and could not beat.
+Shaving microseconds off a path that costs 12 of them cannot be felt.
+
 ## Wiring cycle (2026-09-16) - two built things finally called
 
 Full suite **1583 passed, 23 deselected** (1561 + 22 in `tests/test_contacts.py`).

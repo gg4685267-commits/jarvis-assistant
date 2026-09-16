@@ -184,19 +184,66 @@ class LMStudioEmbedder(Embedder):
         return vector
 
 
-def build_embedder(prefer_cloud: bool = False) -> Embedder:
+#: Environment switch for contexts that must not touch the network at all -
+#: the test suite sets it. Not a performance flag: it is the difference
+#: between "no embedding server was found" and "no one was asked".
+OFFLINE_ENV = "JARVIS_OFFLINE"
+
+#: What the last probe concluded, per `prefer_cloud` setting. A machine that
+#: had no embedding server 200 ms ago still has none, and `build_embedder`
+#: runs once per `MemoryStore` - so without this the same dead port is probed
+#: again for every store built in the process.
+_PROBED: dict = {}
+
+
+def offline() -> bool:
+    """Whether this process is forbidden from probing the network."""
+    return os.environ.get(OFFLINE_ENV, "").strip().lower() in {"1", "true", "yes"}
+
+
+def _probe(prefer_cloud: bool) -> tuple:
+    """Which embedder wins here, and the model its probe resolved.
+
+    The model travels with the verdict because `LMStudioEmbedder.available()`
+    is what discovers *which* served model is an embedding model - rebuilding
+    the embedder without it would produce one pointing at no model at all.
+    """
+    if offline():
+        return HashingEmbedder.name, ""
+
+    candidates = [LMStudioEmbedder(), OpenAIEmbedder()]
+    for candidate in reversed(candidates) if prefer_cloud else candidates:
+        if candidate.available():
+            return candidate.name, getattr(candidate, "model", "")
+    return HashingEmbedder.name, ""
+
+
+def build_embedder(prefer_cloud: bool = False, *, refresh: bool = False) -> Embedder:
     """The best embedder that can actually run here.
 
     Order is local-first: a local model costs nothing and keeps memory content
     on this machine, which matters more for a personal assistant than the last
     few points of recall quality. Falls back rather than failing, because
     memory that degrades beats memory that raises on startup.
-    """
-    candidates = [LMStudioEmbedder(), OpenAIEmbedder()]
-    for candidate in reversed(candidates) if prefer_cloud else candidates:
-        if candidate.available():
-            logger.info(f"Semantic memory using {candidate.name} embeddings")
-            return candidate
 
-    logger.info("Semantic memory using the local hashing fallback")
+    The *probe* is cached for the life of the process; the embedder itself is
+    built fresh each time, so no client or mutable dimension count is shared
+    between stores. Pass `refresh=True` after starting a server to re-probe.
+
+    Why this matters beyond startup: `urlopen(..., timeout=1.5)` against
+    `localhost` with nothing listening costs 1.5 s *per address family*, so a
+    dual-stack machine waits 3.0 s - and paid that on every MemoryStore built.
+    """
+    if refresh:
+        _PROBED.pop(prefer_cloud, None)
+
+    if prefer_cloud not in _PROBED:
+        _PROBED[prefer_cloud] = _probe(prefer_cloud)
+        logger.info(f"Semantic memory using {_PROBED[prefer_cloud][0]} embeddings")
+
+    chosen, model = _PROBED[prefer_cloud]
+    if chosen == LMStudioEmbedder.name:
+        return LMStudioEmbedder(model=model)
+    if chosen == OpenAIEmbedder.name:
+        return OpenAIEmbedder(model=model) if model else OpenAIEmbedder()
     return HashingEmbedder()

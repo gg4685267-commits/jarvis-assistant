@@ -358,6 +358,27 @@ class ActionEngine:
         except Exception:
             return []
 
+    def observe_route(self, request: str, intent: Optional[Intent]) -> None:
+        """Record a reflex sample for a request that skipped `execute`.
+
+        The voice loop sends an already-resolved DIRECT route straight to
+        `run_tool`, which is the whole point of the fast path - and it means
+        the cheapest, most frequent commands would produce no training data
+        at all, leaving the net with samples only from the slow requests it
+        is least useful for.
+
+        Observing costs a vector build and predicts nothing until trained.
+        Nothing here can act: this records, it does not route.
+        """
+        if intent is None or intent is Intent.UNKNOWN:
+            return
+        try:
+            state = self._reflex_state(request)
+            self.reflex.observe(state)
+            self.reflex.confirm(intent, state)
+        except Exception as e:
+            logger.debug(f"reflex route observation skipped: {e}")
+
     def _reflex_state(self, request: str) -> ReflexState:
         """A snapshot for the reflex arc, cheap enough to sit on the fast path.
 

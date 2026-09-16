@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Optional, Tuple
 
+from ..graph.contacts import resplit_recipient
 from .intents import Intent, IntentClassifier, IntentMatch
 from .media import resolve as resolve_media
 
@@ -292,6 +293,28 @@ class FastPathRouter:
         """
         person_name = match.slots.get("person", "")
         body = match.slots.get("message", "")
+
+        # The classifier could only take one token as the recipient; the
+        # contact book knows which multi-token names are real, so the split is
+        # re-decided here before anything is drafted.
+        if self.people is not None:
+            regrown = resplit_recipient(self.people, person_name, body)
+            if regrown is not None:
+                person_name, body = regrown
+                if not body:
+                    # The whole "message" was the rest of their name. There is
+                    # no message - asking beats drafting the empty string.
+                    return RouteDecision(
+                        tier=Tier.CLARIFY,
+                        intent=match.intent,
+                        tool_name=None,
+                        tool_args={},
+                        reason=(
+                            f"{person_name!r} resolved but no message was given"
+                        ),
+                        model_call_needed=False,
+                        question=f"What should I send to {person_name}?",
+                    )
 
         if self.people is None:
             return RouteDecision(

@@ -495,7 +495,11 @@ class JARVIS:
 
         if route.kind is RouteKind.TOOL and route.tool_name:
             # Already resolved to a tool, so skip context assembly and the
-            # planner - but still go through policy, verification and audit.
+            # planner - but still go through policy, verification and audit,
+            # and still feed the reflex arc. This shortcut carries the fast
+            # path's most frequent commands; skipping it would train the net
+            # only on the slow requests it is least able to help with.
+            self.actions.observe_route(route.text, route.fastpath_intent)
             result = await self.actions.run_tool(route.tool_name, route.tool_args)
             if result.ok:
                 return result.observation or result.summary or "Done."

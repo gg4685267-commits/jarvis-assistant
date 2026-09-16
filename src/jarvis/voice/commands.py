@@ -30,6 +30,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Callable, Dict, Optional, Tuple
 
+from ..fastpath.intents import Intent
 from ..fastpath.router import FastPathRouter, Tier
 
 logger = logging.getLogger("jarvis.voice.commands")
@@ -81,6 +82,13 @@ class VoiceRoute:
     reply: Optional[str] = None
     reason: str = ""
     model_call_needed: bool = True
+    #: The *fast path* intent, when one was classified. Distinct from
+    #: `intent` above, which is the assistant-level command. Carried so a
+    #: caller taking the tool shortcut can still feed the reflex arc the
+    #: label it would have recorded had the request gone through
+    #: `ActionEngine.execute` - the fastest path is the one the net most
+    #: needs samples from, and re-deriving it would risk disagreeing.
+    fastpath_intent: Optional[Intent] = None
 
     @property
     def instant(self) -> bool:
@@ -160,12 +168,13 @@ class VoiceCommandRouter:
                     tool_args=dict(decision.tool_args),
                     reason=f"{decision.intent.value} -> {decision.tool_name}",
                     model_call_needed=False,
+                    fastpath_intent=decision.intent,
                 )
             )
 
         return self._count(
             VoiceRoute(RouteKind.PLANNER, text=spoken, reason=decision.reason,
-                       model_call_needed=True)
+                       model_call_needed=True, fastpath_intent=decision.intent)
         )
 
     def _control_intent(self, spoken: str) -> VoiceIntent:
