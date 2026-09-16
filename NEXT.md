@@ -495,6 +495,79 @@ an utterance, on the 30% of utterances that warm at all.
 excluded from `SPECULATABLE` despite being DIRECT (closing an editor can lose
 unsaved work) and so is `copy_text` (the clipboard has one slot).
 
+## Hardware cycle (2026-09-16) - the barge-in number was measured wrong
+
+The `hardware` suite has **never been run in this project's history**. It was
+written, marked, deselected by `addopts`, and left. Run now: **11 passed**,
+including `test_real_microphone_and_speaker_round_trip`, which closes the
+oldest open item in this file ("Not run: the real microphone and the real
+speaker").
+
+Devices: input `Microphone (AB13X USB Audio)`, output `Headphones (Nirvana
+Crown)`. Both real, both present, both exercised.
+
+### The correction that matters
+
+| barge-in, stop -> quiet | p50 | p95 |
+|---|---|---|
+| **as documented** (hardware faked) | 0.654 ms | 1.056 ms |
+| **on the real sound card** | **196.75 ms** | **207.78 ms** |
+
+**Three hundred times slower than the figure this file has been quoting.**
+
+The 0.65 ms was never wrong as arithmetic - it measures the gap between
+`stop()` being called and the pipeline noticing the flag, which is exactly
+what the regression test for the swallowed-stop bug needs. It was wrong as a
+*claim about the assistant*, because the sound card was not in the path. The
+real cost is PortAudio aborting the output stream plus the buffer the device
+has already committed to playing, and no amount of Python gets underneath it.
+
+Two honest limits on the new number itself:
+
+- It is **`stop()` returning**, which is an upper bound on audible silence -
+  the abort happens inside that window, so the speaker probably goes quiet
+  sooner. Measuring the audible edge needs loopback capture, and the current
+  output device is headphones, which the microphone cannot hear. Not faked,
+  not guessed, just not measured.
+- n=10 on a laptop with no realtime scheduling guarantees.
+
+~197 ms is still a usable barge-in: interrupt JARVIS and it stops within a
+fifth of a second. It is simply not sub-millisecond, and this file implied it
+was.
+
+### `tests/test_voice_hardware_latency.py`
+
+Three `hardware`-marked tests that print timings instead of asserting
+thresholds. A wall-clock audio assertion on a non-realtime OS is a flaky test
+pretending to be a standard; the measurement is the deliverable, so it is
+printed under `-s` and recorded here.
+
+The microphone test asserts its *timeout is honoured* (2011 ms for a 2000 ms
+listen) rather than asserting speech was heard - a test needing someone to
+talk cannot run unattended, and one asserting silence fails when a door
+closes.
+
+## Runtime provisioning (2026-09-16)
+
+`.env` now exists (gitignored), local-first: `LM_STUDIO_BASE_URL` on 1234,
+no cloud key set. A key is left *unset* rather than placeholdered on purpose -
+`brain/models.py` distinguishes "not set" from "does not look like a key",
+and a placeholder produces the second, noisier failure.
+
+**`JARVIS_OFFLINE` is test-only, verified rather than assumed.** It appears
+in `tests/conftest.py` and `memory/embeddings.py` and nowhere else; it is not
+in `.env`, not in `config/`, not in the shell. Checked in a live process:
+
+```
+offline() in a live process: False
+first build (probes):   3052.84 ms -> hashing
+second build (cached):     0.01 ms -> hashing
+```
+
+So live execution still probes for a local embedding server (3.0 s once,
+because LM Studio is not running - it returns immediately when it is), and
+the per-store repeat is now 0.01 ms. The block cannot leak into runtime.
+
 ## Latency cycle (2026-09-16) - the 3 seconds were not where I said they were
 
 Full suite **1600 passed, 23 deselected, 49.4s** - down from **118.4s**, with
