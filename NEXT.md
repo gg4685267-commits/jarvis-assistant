@@ -1,39 +1,51 @@
 # Where things stand
 
-## Push to GitHub (2 commands, ~1 min)
+*Verified 2026-09-10 against this working copy. Everything below was checked, not assumed.*
 
-Everything is **committed locally** on branch `master`. `gh` is installed but
-needs a browser login, which has to be done by you. In Claude Code, prefix with
-`!` to run it here:
+## The two rules this project runs under
 
-```
-! gh auth login
-```
+1. **Always continue, never regress** — inspect first, continue from the latest *verified* state, never rebuild or discard working code to simplify a task.
+2. **Preserve and load project memory** — load rules/docs/state/logs before acting; persist new permanent rules; never claim something was done unless it was verified.
 
-Pick: GitHub.com → HTTPS → login with a web browser.
+Both are stored in persistent agent memory (`~/.claude/projects/C--screate/memory/`).
 
-Then create the **private** repo and push:
+## Which repo is this
 
-```
-! cd "C:\Users\Gautam Garg\jarvis-assistant" && gh repo create jarvis-assistant --private --source=. --push
-```
+**`C:\screate\jarvis-assistant` is the active working copy.** Branch `master`.
 
-`--private` is what keeps it private. Verify afterwards with
-`gh repo view jarvis-assistant --json visibility`.
+There is a **second, divergent copy** at `C:\Users\Gautam Garg\jarvis-assistant`, last touched
+2026-08-16, with a *separate history* (`Milestone 4: voice, presence, power, phone access`,
+`Vision, fusion, and the image plumbing`, `Emotional intelligence, multi-modal perception`).
+It is **not obsolete and not a subset**. Do not merge, overwrite, or reconcile the two
+without an explicit decision.
 
-**Safe to push** — verified before committing: no `.env`, no `data/` (your
-profile, browser logins), no `logs/` (audit trail), no `.venv`. Only
-`.env.example` with placeholder values.
+## Running the tests
 
-
-Stopped mid-Milestone 3 (the JARVIS architectural upgrade). Everything below is
-saved and the repo is in a working state — **164 tests pass**, nothing is
-half-broken.
+No `.venv` in this copy — use the system interpreter (Python 3.12.10, pytest 9.1.1):
 
 ```powershell
-cd "C:\Users\Gautam Garg\jarvis-assistant"
-.\.venv\Scripts\python.exe -m pytest tests -q          # 164 pass
+$env:PYTHONPATH="src"; python -m pytest tests -q
 ```
+
+**Verified 2026-09-10: 849 passed, 22 deselected, 115s.** The 22 deselected are the
+`hardware` and `browser` marked tests, excluded by `addopts` in `pyproject.toml`; they
+drive the real mouse/screen/browser, so run them deliberately, not in an unattended loop.
+
+### Test coverage added 2026-09-10 (312 tests, 8 files)
+
+`test_automation_rules.py` (32), `test_automation_engine.py` (29), `test_recall.py` (27),
+`test_cli.py` (41), `test_verifier.py` (32), `test_recovery.py` (59),
+`test_voice_runtime.py` (44), `test_workflows.py` (48). These cover what previously had
+little or no coverage: the automation trigger/condition/rule layer and its unattended
+loop, session reconstruction, the command line, post-action verification, the repair
+strategies, the voice state machine, and the workflow store/replay path. No source file
+was modified to make any of them pass.
+
+Still without direct coverage: `hud/` (does not exist yet). Two modules *looked*
+uncovered by module-path grep but are well covered through a package import —
+`tools/apps/catalog.py` (via `test_apps_skills.py`) and `habits.py` (via
+`test_perception.py` and `test_runtime.py`). Check imports before concluding a module is
+untested.
 
 ## Decisions already made (don't re-litigate)
 
@@ -46,46 +58,536 @@ cd "C:\Users\Gautam Garg\jarvis-assistant"
 | Terminal | Allowlist + confirmed escape hatch |
 | Browser | Separate Playwright profile (not your everyday Chrome) |
 
-## Done and verified
+## Architecture as actually built
 
-- **27 tools** (computer / files / terminal / browser) — 10 hardware + 12 browser
-  tests run against this actual machine
-- **Security**: 3 permission levels, always-confirm list, emergency stop, redacted audit log
-- **Verification**: a tool that claims success but didn't do it is caught and failed
-- **Task engine**: sequential, retries transient failures, never auto-retries destructive ones
-- **Calibration**: 9 stages, versioned profile with consent gates
-- **Event bus** (`events/bus.py`) — 23 event types, pub/sub, replay history for late subscribers
-- **Model layer** (`brain/models.py`) — provider-independent router with LM Studio,
-  Anthropic and OpenAI adapters; picks local for FAST, cloud for DEEP
+The execution path is **`main.py` → context/memory → planner → `tasks/action_engine.py` →
+tools**, with `brain/models.py` as the provider-independent router.
 
-## Next, in order
+The earlier `agents/` + `orchestrator/` design was **deliberately deleted** in `156653a`
+("Make main.py the real runtime: persistent, voice-capable, key-free, legacy gone").
+Only stale `__pycache__` remains in those two directories. This was intentional — do not
+"restore" it as if it were lost work, and do not rebuild an agent registry unless that
+decision is explicitly reopened.
 
-1. **Brain** (`brain/brain.py`) — the pipeline:
-   intent → context → plan → agent selection → execute → observe → verify → recover
-2. **Agent system** (`agents/`) — registry + orchestrator + the 10 agents
-   (Planner, Computer, Browser, Coding, Research, Vision, Memory, System,
-   Communication, Data)
-3. **HUD backend** (`hud/server.py`) — FastAPI + WebSocket streaming the event bus
-4. **HUD frontend** — React/TS command center
-5. **Perception world-state loop** + telemetry (CPU/GPU/RAM/VRAM) feeding the HUD
+Present and working: `tools/` (action layer), `planner/`, `tasks/`, `perception/`
+(governor, presence, runtime, screen, untrusted, voice), `events/bus.py`, `brain/models.py`,
+`calibration/`, `permissions/`, `verification/`, `memory/`, `speech/`, `audio/`, `hotkey/`,
+`automation/`, `commands/`.
 
-Reuse the existing 27 tools as the action layer — they already have the right
-interface. Do not rebuild them.
+Not built: **`hud/`** — neither the FastAPI/WebSocket backend nor the React frontend exists yet.
 
-## Blocker to clear when you're ready
+## Voice cycle (2026-09-11) - verified
 
-The Brain has **no model to think with**. Neither half of the hybrid is live:
+`PYTHONPATH=src python -m pytest tests -q` -> **1357 passed, 23 deselected, ~124 s**
+(1199 before this cycle). The 23 deselected are `hardware`/`browser` marked, including
+one new real-microphone test that has **not** been run.
 
-- **Local** — LM Studio has only a broken partial download of a 12B model
-  (which wouldn't fit 6GB VRAM anyway). Pull `qwen2.5-7b-instruct` (Q4_K_M) in
-  the LM Studio app, then Developer → Start Server on port 1234.
-- **Cloud** — no API key set. Put `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` in
-  `.env` (copy `.env.example`).
+### The bug that mattered
 
-Either one alone makes the Brain work; both gives you real routing. Check with:
+`soundfile` is listed in `requirements.txt` and **is not installed on this machine**.
+Both playback paths imported it (`main.py._play_audio` and `perception/voice.py._play`),
+so every attempt to speak raised `ModuleNotFoundError`: **JARVIS was mute and did not
+know it.** On top of that, "interrupting" cancelled the asyncio wrapper while the audio
+kept playing in its executor thread, so barge-in could not have worked even with audio.
 
-```powershell
-$env:PYTHONPATH="src"; .\.venv\Scripts\python.exe tests\env_check.py
+Root fix: `voice/player.py` decodes WAV with the standard library (`wave` + numpy),
+`speech/tts.py` now pins `response_format="wav"`, and `stop()` calls `sd.stop()`, which
+aborts the output stream. `soundfile` stays optional, for formats `wave` cannot read.
+
+A second, subtler bug was found by *measuring* barge-in rather than asserting it: a
+`stop()` arriving between "playback marked itself busy" and "the pool thread reached
+`sd.play()`" was silently swallowed. Measured barge-in latency was a flat **5006 ms**
+until `_blocking_play` was taught to re-check the stop flag; it is now **0.65 ms p50 /
+1.06 ms p95** over 50 runs. Both windows are covered by regression tests.
+
+### New: `src/jarvis/voice/` - a runtime, not a drawer of classes
+
+`perception/voice.py` had a state machine nothing called; `main.py` had a straight-line
+hotkey handler. Neither had a wake word, a persistent loop, or working barge-in.
+
+| Module | What it does | Tests |
+|---|---|---|
+| `vad.py` | `StreamingVAD` (Silero, energy fallback) + `SpeechSegmenter` | 15 |
+| `wake.py` | `WakeWordDetector` - local-only, fuzzy, three-way DETECTED/UNCERTAIN/REJECTED | 37* |
+| `commands.py` | `VoiceCommandRouter` over the existing `FastPathRouter`, plus assistant-level commands with no tool behind them | 30* |
+| `player.py` | `AudioPlayer` - stdlib WAV decode, genuinely stoppable | 12 |
+| `runtime.py` | `VoiceLoop` - 10-phase state machine, persistent loop, barge-in, reconnect | 20 |
+
+\* combined counts across the player/wake and vad/commands files.
+
+Phases: IDLE, LISTENING, WAKE_DETECTED, TRANSCRIBING, THINKING, EXECUTING, SPEAKING,
+BARGE_IN, CANCELLED, ERROR.
+
+**The main latency idea:** "jarvis, open chrome" is transcribed **once**. The wake pass
+runs a short *local* transcription, and the words after the wake phrase are the command -
+so there is no second listen and no second transcription. A wake word that costs an extra
+round trip makes the assistant slower than a keyboard.
+
+**Privacy:** wake detection requires a *local* transcriber and says so when it has none;
+it never routes ambient audio to a cloud API to decide whether it was addressed. Without
+faster-whisper the loop still works, but on push-to-talk rather than always-on.
+
+### Wiring
+
+`main.py` now builds the loop (`_build_voice_loop`), runs it as a tracked worker **only
+when a local wake word can gate it**, routes the hotkey through the same runtime, and
+registers five voice controls (pause/resume perception, task status, stop, continue).
+`_run_voice_route` sends a resolved fast-path route straight to `run_tool` - still under
+policy, verification and audit - and everything else to `ActionEngine.execute`.
+Health report gained WAKE and BARGE-IN rows.
+
+### Also new this cycle
+
+- `predict/` - `Predictor` over sequence + time-of-day + *approved* routines. Predictions
+  carry evidence, expire (sequence predictions age from the observation, not the query),
+  cap at 0.9 confidence, and have **no execute path**: a test asserts `Prediction` has no
+  `execute`/`run`/`authorize` attribute. 16 tests.
+- `graph/` - `KnowledgeGraph`, 9 entity types, 7 relations, SQLite. `relate()` **raises**
+  without evidence; a single observation is not yet a fact (`confident_edges` needs 2+).
+  Does not replace semantic memory. 12 tests.
+- `devices/` - abstractions only, per the brief. Identity with a constant-time-compared
+  secret, capabilities, presence (HERE/AWAY/UNKNOWN - away, never "gone"), connectivity,
+  `TaskEndpoint` routing. Secrets are never persisted or logged; raw media is not in the
+  default sync set. No transport, no phone app. 12 tests.
+
+### Measured (this machine, no model, no network)
+
+```
+wake match (per utterance)          p50 0.077 ms   p95 0.241 ms
+voice route (strip + route)         p50 0.023 ms   p95 0.037 ms
+barge-in: detect -> audio stopped   p50 0.654 ms   p95 1.056 ms
+wav decode (5 s of speech)          p50 0.343 ms   p95 1.175 ms
+voice turn, fast path (fake I/O)    p95 < 50 ms    model calls 0/turn
 ```
 
-Until then the router is built and tested against a stub, but cannot plan for real.
+### Honest limits
+
+Not run: the real microphone and the real speaker. `tests/test_voice_loop.py` has a
+`@pytest.mark.hardware` round-trip test that is **deselected and unexecuted**, so
+wake->transcript on real audio, real STT latency, and the real false-activation rate are
+**unmeasured**. Everything above is the pipeline's own overhead with the hardware edges
+faked. Face identity and camera are still not built. The model blocker below is unchanged,
+so planner latency remains unmeasured.
+
+## Fast-operator cycle (2026-09-10, later the same day) - verified
+
+`PYTHONPATH=src python -m pytest tests -q` -> **1199 passed, 22 deselected, ~124s** (was 876).
+Every number below was produced by running the code, not by reading it.
+
+New packages (all additive; no existing subsystem rebuilt):
+
+| Package | What it is | Tests |
+|---|---|---|
+| `safety/` | `FinancialGuard` hard DENY ahead of every tool in `ToolRunner`; audit event `FINANCIAL_ACTION_BLOCKED`; `HARD_DENIED_CATEGORIES` in `permissions/policy.py` that no level lowers; `forms.py` field sensitivity | 61 |
+| `control/` | `ComputerController` (BROWSER > UIA > APP > WINDOW > OS_INPUT), `InputArbitrator` (USER_INPUT/JARVIS_INPUT/SHARED_SAFE/BLOCKED, short lock), `UIAChannel` (comtypes/pywinauto, degrades), `channels.py` adapting the *existing* tools onto channels through the runner | 27 |
+| `fastpath/` | regex `IntentClassifier` + `FastPathRouter` tiers (DIRECT/WORKFLOW_REPLAY/COMPACT/FULL/HIGH_RISK); `LatencyTracker`/`Benchmark` (lives here because `metrics.py` already exists as a module) | 88 |
+| `scheduler/` | `PriorityScheduler` P0-P4 with preemption + aging; `ParallelExecutor` DAG with bounded concurrency, per-step timeout, cancellation propagation | 18 |
+| `taste/` | `PreferenceStore` (SQLite, evidence -> confidence curve, 30-day half-life decay, contradiction needs repeated evidence), `BehaviourObserver`, `PreferenceContext`, `ProvenanceView` | 15 |
+| `accounts/` | `SessionDetector` (6 auth states), `AuthorizedAccounts` allowlist, `CredentialVault` (keyring only - **keyring is not installed here**, so it refuses rather than storing), `GuidedAccountCreation` (pauses at CAPTCHA/OTP/review, refuses bulk) | 33 |
+| `perception/screen_state.py`, `attention.py` | `LiveScreenState` deltas + visual cache, `EscalationPolicy` (EVENT/UIA/OCR before VISION), `AttentionModel` with dwell hysteresis | 40 |
+| `skills/` | 10-phase lifecycle with `PHASE_POLICY` (send = explicit, financial = DENY via `guard_financial_action`), `GmailSkill` 10/10 phases against a fake backend, `email_policy` | 55 |
+| `optimize/` | `AuditAnalyzer` (7 waste kinds; on the real `logs/audit.log` it finds 9, top: `answer` averages 1578 ms), `RoutineLearner` (3 recurrences -> candidate, 5 -> suggested, `activate()` refuses unapproved) | 19 |
+
+Wiring: `ActionEngine.execute` now routes through `FastPathRouter` first (DIRECT
+intent + registered tool -> one-step task through the same engine/verifier/policy,
+**no context assembly, no model call**), injects `PreferenceContext` into planner
+context, records latency spans, observes taste on verified success, and owns a
+`ComputerController` built from its own runner. `main.py` health report gained
+PAYMENT / FAST PATH / CONTROL / TASTE rows.
+
+`tests/test_operator_e2e.py` is the mandatory scenario, run against real modules with
+fake tools: user typing in VS Code + browser research + file analysis + screen
+observation in parallel (speedup > 1.5, OS-input tools never called, foreground click
+deferred), a fast-path command with no model, and a booking that is allowed up to
+`/checkout` and hard-blocked (3x `FINANCIAL_ACTION_BLOCKED`) at Pay now / card entry /
+Place order.
+
+**Honest limits.** No second cursor exists or is claimed: OS_INPUT is the shared
+stream, arbitrated. `UIAChannel` against live applications and the browser channel
+against a live Playwright page were not exercised in this cycle (those are `hardware`/
+`browser` marked). Fast-path route decision: p50 0.014 ms, p95 0.019 ms. The model
+blocker below still stands, so planner latency is unmeasured.
+
+## Identity cycle (2026-09-16) - verified
+
+`src/jarvis/graph/people.py` is contact/person resolution, built on the existing
+`KnowledgeGraph` rather than beside it. `EntityType` gained `PERSON`; `Relation`
+gained `KNOWS`, `MEMBER_OF`, `REACHABLE_AT`. Full suite verified at
+**1380 passed, 23 deselected** (1357 before + 23 new in `tests/test_people.py`).
+
+**The bottleneck it closed:** there was no contact resolution anywhere in `src/`.
+`EntityType` had no `PERSON`, `Relation` had no person edges, and `KnowledgeGraph`
+was imported by nothing outside its own package. The `mata shri|mummy|mataji`
+alias lock existed only as prompt text, with no store behind it - so the single
+guard against the 2026-09-11 wrong-chat incident was a screenshot of the chat
+header.
+
+**The rule the module enforces:** `resolve()` never returns a person it is not
+sure about. UNKNOWN for no match, AMBIGUOUS (with candidates and one short
+question) for several, RESOLVED only above `MIN_CONFIDENCE = 0.6` - the same
+floor as `fastpath.intents`. There is no path that picks the likeliest Rahul.
+A bare first name scores 0.45 and cannot clear the floor alone; context can add
+at most 0.36, so weak signals cannot pile up into false certainty. A tie stays
+AMBIGUOUS, because context that fails to separate two people has done no work.
+
+**Measured** (51 contacts, 2000 iterations each): alias hit **5.1 us p50 /
+12.5 us p99**; ambiguity detection across competing Rahuls **75.5 us p50**;
+context-ranked resolve **115 us p50**; unknown name **1.3 us p50**.
+
+**Not a measured A/B.** The "before" is unmeasurable while the model blocker
+stands - there was no resolution path to time. The comparison is structural: a
+dict lookup instead of a model round trip or a screenshot.
+
+**Still open after this cycle:** `send_message` has a capability, a gate
+(`ALWAYS_CONFIRM_CATEGORIES`) and a `confirm_text` schema, but its only
+transport is the Playwright browser session in `tools/apps/tools.py` - GUI
+automation, the exact thing the fast path exists to avoid. `whatsapp-mcp` is
+the next change. `PersonRegistry` is also not yet wired into `fastpath/router.py`
+or `voice/commands.py`; it resolves, but nothing calls it yet.
+
+## Messaging cycle (2026-09-16)
+
+Two changes. Full suite verified **1424 passed, 23 deselected, 111.7s**.
+
+Accounting for the 67 new tests, so the number is checkable rather than
+asserted: 1357 baseline + 23 `test_people.py` + 21 `test_message_routing.py`
++ 20 `test_whatsapp.py` + 3 `SEND_MESSAGE` rows added to `PHRASINGS`
+(parametrised, so three test instances) = 1424.
+
+### Recipient routing (`fastpath`)
+
+`Intent.SEND_MESSAGE` added, plus `Tier.GATED` and `Tier.CLARIFY`.
+`FastPathRouter(people=...)` now takes an optional `PersonRegistry`; a request
+naming a person resolves the recipient and routes to GATED (draft prepared,
+recipient named, no model call) or CLARIFY (a written question, no model call).
+It never reaches DIRECT.
+
+**This was NOT additive on the first attempt, despite being claimed as such.**
+The full suite caught two regressions that a targeted run did not:
+
+1. `test_fastpath.py::test_unknown_returns_zero_confidence[tell me a joke]` -
+   a real bug. The bare pattern read "tell **me** a joke" as a message to a
+   contact called "me". Fixed with `_NOT_A_RECIPIENT`: a recipient slot holding
+   a pronoun or indefinite is treated as no match at all, because those can
+   never identify a conversation.
+2. `test_fastpath.py::test_covers_every_non_unknown_intent` - the test was
+   right and the change was incomplete. It reads `set(Intent)` and demands a
+   phrasing for every member; `SEND_MESSAGE` had none. Three added.
+
+The pre-change grep for enum enumeration searched `list(Intent)` and
+`for intent in Intent` and missed `set(Intent)`. **Grepping for coupling is not
+the same as running the suite** - only the full run is evidence.
+
+Two details worth keeping:
+
+- **The message body is recovered from the raw string**, not the normalised one.
+  Normalisation turns "I'll be there at 6:30!" into "ill be there at 6:30", and
+  sending that is a small daily insult. `intents.raw_message_body()` does this.
+- **The bare form takes a single token as the recipient**, so
+  "message rahul sharma the file" yields person="rahul". The regex cannot tell a
+  surname from the first word of a sentence and does not try - `PersonRegistry`
+  scores a bare first name at 0.45, below the 0.6 floor, so it comes back as a
+  question. Classification says only that *someone* was addressed.
+
+### WhatsApp transport (`tools/whatsapp.py`)
+
+Addresses a JID instead of typing into whichever chat is focused - the actual
+mechanism of the 2026-09-11 misfire, which no amount of confirmation *text*
+fixes because the confirmation describes the message and the bug is in the
+destination. `always_confirm = True`, `capability = "send_message"`,
+`RiskLevel.HIGH`, matching `SendAppTool`.
+
+**Deliberately NOT registered in `tools/catalog.py`.** `tools/base.py` says it
+plainly: "A registered tool whose dependency is absent is worse than a missing
+one: the planner builds a valid plan around it and only discovers the truth
+mid-execution." The bridge does not exist on this machine yet. Register it after
+`--describe` reports OK, not before.
+
+**The bridge contract is guessed and says so.** Its HTTP routes and table names
+could not be inspected when this was written, so every assumption sits in one
+`BridgeContract` dataclass, `describe()` introspects `sqlite_master` rather than
+assuming a schema, and `health()` refuses when the contract does not match.
+
+Setup, in order:
+
+```powershell
+.\scripts\setup_whatsapp_mcp.ps1          # clones, builds, shows the QR
+$env:PYTHONPATH="src"; python -m jarvis.tools.whatsapp --describe
+$env:PYTHONPATH="src"; python -m jarvis.tools.whatsapp --find "Mata"
+```
+
+The QR scan authorises the bridge to act as your WhatsApp Web session; the
+script prints what that means and asks before starting. Revoke via WhatsApp ->
+Linked Devices.
+
+### Also fixed
+
+`find_chats()` was doing an HTTP round trip per name lookup via `describe()`.
+Split into `_discover()` (SQLite only, cached) and `describe()` (adds the
+network probe). Recipient lookup is on the hot path; bridge liveness is checked
+once before a send. Test file went 29.2s -> 6.6s.
+
+## Reflex cycle (2026-09-16) - Tier 1
+
+`src/jarvis/reflex/` is the local reflex arc: a 3-layer torch net over a fixed
+49-wide state vector, a peer-state bus, and a KV-prefix guard. Full suite
+verified **1462 passed, 23 deselected, 113.9s** (1424 + 38 in
+`tests/test_reflex.py`).
+
+**Measured on this machine** (torch 2.13.0 CPU build, no CUDA, 3000 iterations):
+
+| span | p50 | p99 |
+|---|---|---|
+| vector build | 0.002 ms | 0.004 ms |
+| net forward | 0.040 ms | 0.141 ms |
+| `engine.observe` (predict + warm) | **0.041 ms** | 0.068 ms |
+| prefix assemble (25 tools) | 0.045 ms | 0.078 ms |
+
+The architecture called for 0.5-5 ms on a laptop GPU. The full pass is **41 us
+on CPU**, about twelve times under the floor - because the net is ~15k
+parameters, small enough that moving it to a GPU would cost more in transfer
+than it saves in compute. There is no GPU on this machine and, at this size,
+no reason to want one.
+
+**Design rules that are structural, not policy:**
+
+- *No execute path.* `ReflexEngine` holds no tool registry and no action
+  engine. `test_engine_has_no_way_to_execute` asserts the absence of the
+  methods. Warmers are caller-supplied callables; a warmer that does something
+  irreversible is a bug in the caller.
+- *Untrained means silent.* Random weights still produce a confident softmax.
+  `ReflexModel.fitted` gates every prediction, and below `MIN_PROBABILITY`
+  (0.55) `predict()` returns None rather than a weak guess.
+- *A checkpoint carries its own vocabulary and label order.* Loading weights
+  against a different app list is not a worse model, it is a model reading a
+  different vector - so `load()` refuses on a width mismatch.
+- *Stale peer state is dropped, not reused.* `PeerBus.state_of` returns None
+  past `STALE_AFTER_SECONDS` (3.0). A four-second-old "is speaking" is a
+  memory, and training a net to trust one teaches it to trust a signal that is
+  routinely wrong.
+- *The peer payload is a six-field allowlist* with a 512-byte cap. No
+  transcripts, no screen contents, no paths. A field absent from the dataclass
+  cannot be sent by accident.
+
+**`prefix.py` protects cache eligibility; it does not implement a KV cache.**
+The cache lives in the inference engine. What this does is keep the static half
+byte-identical (sorted tools, `sort_keys` JSON), detect a break between turns,
+and catch non-determinism before a provider sees it - because the failure mode
+is silent: latency doubles and nothing logs why.
+
+**Honest limits, unchanged by this cycle:**
+
+- *Tier 2 (Mamba-2, FlashAttention-3) was not implemented and cannot be.* They
+  are architectural properties of a served model, not layers addable from
+  Python. FlashAttention-3 targets Hopper (H100/H200); this machine reports
+  `cuda False`.
+- *Logit bias* is an OpenAI parameter. `AnthropicProvider` cannot use it.
+- *No 3B gatekeeper is running.* Port 1234 CLOSED, `llama_cpp` MISSING.
+  `LMStudioProvider` already exists in `brain/models.py`, so starting LM Studio
+  is the whole remaining step.
+- *No WebRTC.* `aiortc` MISSING. The payload contract, staleness rule and
+  `PeerTransport` interface are built and tested against `LoopbackTransport`;
+  real WebRTC is one subclass, not a redesign. There is also still no peer.
+- *Tier 3 (RSI) not built.* Gautam's own specification forbids the uncontrolled
+  form - "Never let the assistant modify production behavior without an
+  evaluation gate... CANARY -> TEST -> BENCHMARK -> DEPLOY". The gated version
+  is the next cycle, if wanted.
+
+**The loss of 0.0000 in the benchmark is memorisation of a trivially separable
+synthetic set, not evidence of generalisation.** `ReflexModel.fit` says so in
+its docstring: there is no validation split, because a held-out tenth of thirty
+samples measures nothing. Real accuracy needs real `confirm()` data.
+
+`reflex/` is NOT wired into `main.py` or `ActionEngine` yet - it predicts and
+warms in isolation. Wiring it is a deliberate next step, not an oversight.
+
+## Evolution cycle (2026-09-16) - Tier 3
+
+`src/jarvis/evolve/` is measured self-improvement with the deploy step removed
+from the loop. Full suite verified **1495 passed, 23 deselected, 116.1s**
+(1462 + 33 in `tests/test_evolve.py`).
+
+`variant.py` a candidate configuration, its ancestry and its score;
+`benchmark.py` deterministic stratified held-out split + measurement;
+`gate.py` the thresholds and the approval; `engine.py` the bounded search.
+
+**What makes it safe is what it does not have.** No reference to the running
+assistant, no config writer, no import of `main`. Two tests assert the absence
+of `apply`/`deploy`/`install`/`activate` on both `EvaluationGate` and
+`EvolutionEngine`. A completed search produces a *ruling*; converting a ruling
+into a change is a separate deliberate act elsewhere.
+
+`EvaluationGate.promote()` raises without a named `approved_by`, raises on a
+non-promoted ruling, and even when satisfied only *returns the parameters*.
+
+**Thresholds, and why they are unkind:**
+
+| rule | value | reason |
+|---|---|---|
+| `MIN_HELDOUT_SAMPLES` | 30 | below this a gain cannot be told from luck |
+| `MIN_IMPROVEMENT` | 0.02 absolute | a search over hundreds of variants finds noise-sized wins by chance |
+| `MAX_LATENCY_RATIO` | 1.25x | two points of accuracy for double the latency is not an improvement to a system built for speed |
+| `LATENCY_NOISE_FLOOR_MS` | 0.05 | below this the ratio check would reject on jitter |
+| `MAX_VARIANTS_PER_RUN` | 64 | grids grow multiplicatively; makes "I left it running" an explicit refusal |
+
+INSUFFICIENT is kept distinct from REJECT on purpose: treating "cannot tell"
+as "no" quietly stops a search from ever collecting the data that would settle
+it.
+
+**Demonstrated end to end on a deliberately noisy dataset** (270 rows, 15% of
+labels randomly flipped, 179 train / 91 held-out). Seven configurations -
+epochs 30/60/150/400 x lr 0.005/0.01/0.02 - all scored **91.2%**, the noise
+ceiling of that data. Verdict: **REJECT**, "accuracy moved +0.0%, under the 2%
+required". Nothing was promoted, and `promote()` then refused the ruling twice
+over (not promoted, and no approver).
+
+That is the result worth having. A naive optimiser would have taken the fastest
+91.2% variant and reported an improvement; the run instead correctly concluded
+the search space was saturated and the remaining error was noise.
+
+**Not built, and deliberately:** nothing mutates prompts, weights, or source.
+The tunable surface is `ReflexBenchmark.KNOWN` - epochs, learning rate, seed -
+and a variant naming anything else raises rather than being silently ignored.
+Hidden widths are excluded because changing them changes the checkpoint format,
+and a search that silently invalidates saved models is not an improvement loop.
+
+The "neural-symbolic hypergraph" of the original diagram is the existing
+`graph/knowledge.py` plus `graph/people.py` - evidence-backed edges with
+observation counts. No separate hypergraph was built; there was nothing it
+would do that those do not.
+
+## Streaming cycle (2026-09-16) - measured, and mostly a negative result
+
+`src/jarvis/reflex/stream.py`, 19 tests. Full suite **1514 passed, 23 deselected**.
+
+**The measurement that reframes the architecture.** The whole deterministic
+path costs 10-16 microseconds: classify 0.006 ms, route DIRECT 0.010 ms, GATED
+0.016 ms, CLARIFY 0.012 ms. That layer is not improvable and not worth
+improving. In front of it sits a human taking 1-3 *seconds* to finish a
+sentence - five orders of magnitude larger than everything the original
+architecture diagram optimises.
+
+**The negative result, kept because it is true.** Committing a tool call
+mid-utterance nearly never fires safely. `intents.py` anchors its patterns
+`^...$`, so a partial transcript is not a prefix of a sentence to the
+classifier - it is a different complete sentence, and the extracted slot keeps
+changing until the end. First attempt committed `open_website` with
+`url="github.com to"` on "go to github.com to look at the pull request".
+
+Fixing that (stability must cover `(intent, args)`, not intent alone) made
+commitment 100% correct and saved 0%. So the design split in two:
+
+| stage | fires | correct | earlier |
+|---|---|---|---|
+| WARM (intent stable, no target) | 30% | 67% | 23% |
+| COMMIT (intent + args stable) | 10% | 100% | 0% |
+
+Warming carries no arguments, so it has no wrong arguments - being wrong costs
+a subsystem started for nothing. That is what "pre-warming system handlers"
+actually means.
+
+**To get real mid-utterance commitment would take a prefix-tolerant
+classifier**, not a wrapper around this one. That is a redesign of
+`intents.py`, and it is not obviously worth it: the measured ceiling is ~23% of
+an utterance, on the 30% of utterances that warm at all.
+
+**Never speculated:** anything GATED, HIGH_RISK, or denied. `close_app` is
+excluded from `SPECULATABLE` despite being DIRECT (closing an editor can lose
+unsaved work) and so is `copy_text` (the clipboard has one slot).
+
+## Bilingual + media cycle (2026-09-16)
+
+Full suite **1561 passed, 23 deselected**. New: `fastpath/hinglish.py` (25 tests),
+`fastpath/media.py` + `Intent.PLAY` (19 tests).
+
+**A Unicode bug that silently blocked every Hindi command.** `normalize()` used
+`[^\w\s./:-]`. Python's `\w` matches Unicode *letters* but NOT combining
+marks, and Hindi vowels are combining marks - so "मेरा" normalised to "म र" and
+every Hindi word was shredded into bare consonants before classification. The
+Devanagari range is now listed explicitly. Found by measuring, not by reading.
+
+**`hinglish.py` rewrites verb-final Hindi into English verb-initial form.** Not
+translation, no model: a verb table plus a reordering rule. "YouTube खोलो" ->
+"open YouTube". A miss returns the input unchanged so it reaches the planner
+rather than being mangled into a wrong match.
+
+**`media.py` builds a search URL instead of driving a search box.** Typing into
+a page costs a navigation, render, focus, keystroke sequence, debounce and hit
+test, each a place the DOM can have changed. Every listed site takes the query
+as a URL parameter: one round trip, nothing to break. An unknown site returns
+None rather than defaulting - defaulting would quietly play the song somewhere
+the user did not ask for.
+
+**`page_goto` / `page_click` were not built: they already exist** as
+`browser_navigate{url,wait_for}` and `browser_click{selector,text}`.
+
+**The measured honesty about "milliseconds":** our share of a play request is
+microseconds (route 0.010 ms, URL build ~0.004 ms). YouTube's share is 300-900 ms
+to results and 400-1500 ms to first frame. JARVIS adds nothing measurable; the
+song does not start instantly, and no architecture on this machine changes that.
+
+**Still open:** "open youtube AND play arijit singh" routes to the planner. The
+`seq` output exists in the prompt block (JARVIS/6) but not in the router - a
+multi-clause utterance still escalates rather than emitting a step array. That
+is the next real gap.
+
+## Uncommitted work in flight (as of 2026-09-10)
+
+22 files total — the 14 below, plus `NEXT.md` and the 7 new test files listed above.
+**All green under the test suite.**
+
+The original 14, ~1,555 lines:
+
+- Modified: `planner/planner.py` (+220), `tools/files/operations.py` (+132),
+  `tasks/engine.py`, `tasks/task.py`, `commands/actions.py`, `main.py`, `tools/catalog.py`,
+  and the two test files `test_planner.py` (+242) / `test_upgrades.py`.
+- New: `tasks/references.py`, `tools/answer.py`, plus `test_answer.py`,
+  `test_file_tools.py`, `test_references.py`.
+- `AnswerTool` and `CreateDirectoryTool` are both registered in `tools/catalog.py`.
+
+Last commit: `6f90133` "Warm the model at startup, run independent reads concurrently".
+JARVIS last actually ran at **2026-09-10 01:24** — `logs/audit.log` shows plans created,
+tools executed and tasks succeeding.
+
+## Blocker: the brain has no model to think with
+
+Neither half of the hybrid is live right now (verified):
+
+- **Local** — nothing listening on port 1234; LM Studio is not running. Pull
+  `qwen2.5-7b-instruct` (Q4_K_M) in the LM Studio app, then Developer → Start Server.
+- **Cloud** — there is **no `.env` file at all** in this copy. Copy `.env.example` and set
+  `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+
+Either one alone makes the brain work; both gives real routing. Check with:
+
+```powershell
+$env:PYTHONPATH="src"; python tests\env_check.py
+```
+
+## Safest next steps, in order
+
+1. Clear the model blocker above — nothing that depends on real planning can be verified until then.
+2. Review and commit the 14 in-flight files (they are green; leaving them uncommitted risks losing them).
+3. Decide what to do about the divergent copy under the home directory — keep as separate history, cherry-pick, or archive. Requires an explicit call.
+4. **HUD backend** (`hud/server.py`) — FastAPI + WebSocket streaming the existing event bus.
+5. **HUD frontend** — React/TS command center.
+6. Telemetry (CPU/GPU/RAM/VRAM) feeding the HUD.
+
+Reuse the existing tool layer as the action layer — it already has the right interface. Do not rebuild it.
+
+## Pushing to GitHub (still not done)
+
+`gh` is installed but needs a browser login you have to do yourself. In Claude Code, prefix with `!`:
+
+```
+! gh auth login
+```
+
+GitHub.com → HTTPS → login with a web browser. Then, from `C:\screate\jarvis-assistant`:
+
+```
+! gh repo create jarvis-assistant --private --source=. --push
+```
+
+`--private` is what keeps it private. Verify with `gh repo view jarvis-assistant --json visibility`.
+`.gitignore` covers `.env`, `data/`, `logs/`, `.venv` — only `.env.example` with placeholders is tracked.

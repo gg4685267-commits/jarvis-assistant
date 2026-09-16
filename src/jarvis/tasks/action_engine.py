@@ -8,6 +8,7 @@ together so callers (CLI, voice loop, agents) do not each rebuild it.
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -29,7 +30,13 @@ from .engine import TaskEngine
 from ..habits import HabitLearner
 from ..workflows import WorkflowRecorder, WorkflowStore
 from .store import TaskStore
-from .task import Task
+from .task import Step, Task
+from ..control.channels import build_controller
+from ..fastpath.latency import LatencyTracker
+from ..fastpath.router import FastPathRouter, Tier
+from ..taste.context import PreferenceContext
+from ..taste.model import PreferenceStore
+from ..taste.observer import BehaviourObserver
 
 logger = logging.getLogger("jarvis.action")
 
@@ -101,6 +108,19 @@ class ActionEngine:
             self.memory = None
 
         self.task_store = TaskStore(root / "data" / "tasks.db")
+
+        # The fast path answers routine commands with no model call at all;
+        # the latency tracker is what proves it. Taste sits above memory and
+        # only ever adds a compact, relevant block to the planner's context.
+        self.fastpath = FastPathRouter()
+        self.latency = LatencyTracker()
+        self.taste = PreferenceStore(db_path=str(root / "data" / "taste.db"))
+        self.taste_observer = BehaviourObserver(self.taste)
+        self.taste_context = PreferenceContext(self.taste)
+
+        # Dual control: the same tools, chosen so the user's cursor and
+        # keyboard are the last resort rather than the default.
+        self.controller = build_controller(self.runner)
         self.workflows = WorkflowStore(root / "data" / "workflows.db")
         self.recorder = WorkflowRecorder(self.workflows, memory=self.memory)
         self.habits = HabitLearner(root / "data" / "habits.db", memory=self.memory)
@@ -171,6 +191,19 @@ class ActionEngine:
         """
         task = Task(request=request)
         self.engine.tasks[task.id] = task
+        started = time.perf_counter()
+
+        # Deterministic first: a known intent with a registered tool never
+        # waits on context assembly or a model. Everything else still goes
+        # through the same engine, verifier and permission gate below.
+        with self.latency.span("intent_detection"):
+            route = self.fastpath.route(request, known_workflows=self._workflow_names())
+        if (
+            route.tier is Tier.DIRECT
+            and route.tool_name
+            and self.registry.get_tool(route.tool_name) is not None
+        ):
+            return await self._execute_direct(task, route, started)
 
         snapshot = None
         if context is None and use_context_engine:
@@ -186,7 +219,15 @@ class ActionEngine:
         self.context_engine.add_turn("user", request)
 
         try:
-            intent, steps = await self.planner.plan(request, context)
+            taste = self.taste_context.for_request(request)
+            if taste:
+                context = (context + chr(10) * 2 + taste) if context else taste
+        except Exception as e:
+            logger.debug(f"taste context skipped: {e}")
+
+        try:
+            with self.latency.span("planner"):
+                intent, steps = await self.planner.plan(request, context)
         except Exception as e:
             task.intent = ""
             task.fail(f"could not plan this request: {e}")
@@ -220,6 +261,8 @@ class ActionEngine:
         )
 
         result = await self.engine.run(task)
+        self.latency.record("time_to_verified_result", (time.perf_counter() - started) * 1000)
+        self._observe_taste(result)
         self.context_engine.add_turn(
             "jarvis", f"{result.status.value}: {result.intent or request}"
         )
@@ -238,6 +281,54 @@ class ActionEngine:
             logger.debug(f"workflow learning failed: {e}")
 
         return result
+
+    async def _execute_direct(self, task: Task, route, started: float) -> Task:
+        """Run a fast-path route as a one-step task: no context, no planner."""
+        task.intent = route.reason
+        task.steps = [Step(intent=route.reason, tool=route.tool_name, args=dict(route.tool_args))]
+        self.context_engine.add_turn("user", task.request)
+        self.audit.record(
+            event="fast_path",
+            task_id=task.id,
+            detail=f"{route.intent.value} -> {route.tool_name} (no model call)",
+        )
+        await self._emit(
+            EventType.PLAN_CREATED,
+            {
+                "request": task.request,
+                "intent": task.intent,
+                "steps": [{"tool": route.tool_name, "intent": route.reason}],
+                "fast_path": True,
+            },
+            task.id,
+        )
+        result = await self.engine.run(task)
+        elapsed = (time.perf_counter() - started) * 1000
+        self.latency.record("fast_path", elapsed)
+        self.latency.record("time_to_verified_result", elapsed)
+        self._observe_taste(result)
+        self.context_engine.add_turn(
+            "jarvis", f"{result.status.value}: {result.intent or task.request}"
+        )
+        return result
+
+    def _workflow_names(self) -> List[str]:
+        try:
+            return [w.name for w in self.workflows.all()]
+        except Exception:
+            return []
+
+    def _observe_taste(self, task: Task) -> None:
+        """Verified successes are evidence of taste; failures teach nothing."""
+        try:
+            for step in task.completed_steps():
+                self.taste_observer.on_tool_used(step.tool)
+                if step.tool == "open_application" and step.args.get("name"):
+                    self.taste_observer.on_app_opened(str(step.args["name"]))
+                elif step.tool == "browser_navigate" and step.args.get("url"):
+                    self.taste_observer.on_site_visited(str(step.args["url"]))
+        except Exception as e:
+            logger.debug(f"taste observation skipped: {e}")
 
     async def _emit(self, event_type, payload: dict, task_id: Optional[str] = None):
         if self.bus is None:

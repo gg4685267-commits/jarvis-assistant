@@ -93,6 +93,7 @@ class VoiceRuntime:
         self._interrupt = asyncio.Event()
         self._running = False
         self._latencies: Dict[str, float] = {}
+        self._player = None
 
     # ---- state -------------------------------------------------------------
 
@@ -121,6 +122,8 @@ class VoiceRuntime:
         if not self.state.interruptible:
             return False
         self._interrupt.set()
+        if self._player is not None:
+            self._player.stop()
         self.logger.info(f"Interrupted while {self.state.value}")
         return True
 
@@ -257,17 +260,22 @@ class VoiceRuntime:
                 await self._to(VoiceState.IDLE)
 
     async def _play(self, audio: bytes) -> None:
-        import io
+        """Play through the stoppable player.
 
-        import sounddevice as sd
-        import soundfile as sf
+        The previous implementation imported `soundfile` (not installed here,
+        so playback always raised) and could not be stopped once started -
+        cancelling the asyncio wrapper left the audio running in its thread.
+        """
+        from ..voice.player import AudioPlayer
 
-        def _blocking() -> None:
-            data, rate = sf.read(io.BytesIO(audio))
-            sd.play(data, rate)
-            sd.wait()
+        if self._player is None:
+            self._player = AudioPlayer()
+        await self._player.play(audio)
 
-        await asyncio.get_running_loop().run_in_executor(None, _blocking)
+    def stop_playback(self) -> None:
+        """Abort speech immediately, for barge-in."""
+        if self._player is not None:
+            self._player.stop()
 
     def status(self) -> Dict[str, Any]:
         return {

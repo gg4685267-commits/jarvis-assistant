@@ -3,7 +3,8 @@
 Every guard lives here rather than in individual tools, so a tool author cannot
 forget one and a new tool is safe by construction. Order matters:
 
-    emergency stop -> registry lookup -> validation -> policy -> approval -> run
+    emergency stop -> financial hard block -> registry lookup -> validation
+    -> policy -> approval -> run
 
 Approval is requested *after* validation so the user is never asked to approve
 a malformed call, and *before* execution so nothing has happened yet if they
@@ -23,6 +24,11 @@ from ..permissions.policy import (
     EmergencyStopEngaged,
     PermissionPolicy,
 )
+from ..safety.financial import (
+    FINANCIAL_BLOCKED_EVENT,
+    FinancialGuard,
+    action_from_tool_call,
+)
 from .base import ExecutionStatus, Tool, ToolContext, ToolResult
 from .registry import ToolRegistry
 
@@ -39,12 +45,16 @@ class ToolRunner:
         permissions: PermissionManager,
         audit: Optional[AuditLog] = None,
         emergency_stop: Optional[EmergencyStop] = None,
+        financial_guard: Optional[FinancialGuard] = None,
     ):
         self.registry = registry
         self.policy = policy
         self.permissions = permissions
         self.audit = audit
         self.estop = emergency_stop or EmergencyStop()
+        # Optional only so a caller can widen it; passing None still gets a
+        # real guard, because "no guard" must not be reachable by omission.
+        self.financial_guard = financial_guard or FinancialGuard()
         self.logger = logger
 
     async def execute(
@@ -60,6 +70,28 @@ class ToolRunner:
             self.estop.check()
         except EmergencyStopEngaged as e:
             return self._refuse(tool_name, args, f"emergency stop: {e}", ExecutionStatus.BLOCKED)
+
+        # The financial hard block sits ahead of the registry, the policy and
+        # any approval prompt, so that nothing downstream - a permission level,
+        # a confidence score, a replayed workflow - can reach past it.
+        financial = self.financial_guard.evaluate(
+            action_from_tool_call(tool_name, args)
+        )
+        if financial.is_hard_denied:
+            self._record(
+                FINANCIAL_BLOCKED_EVENT,
+                tool_name,
+                args,
+                ExecutionStatus.BLOCKED.value,
+                None,
+                detail=f"{financial.reason} [{financial.matched_signal}]",
+            )
+            return self._refuse(
+                tool_name,
+                args,
+                f"financial hard block: {financial.reason}",
+                ExecutionStatus.BLOCKED,
+            )
 
         tool = self.registry.get_executable(tool_name)
         if tool is None:

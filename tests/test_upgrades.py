@@ -144,7 +144,29 @@ async def test_main_routes_through_action_engine(tmp_path):
     )
     reply = await app._respond_to("say ok")
 
-    assert "verified" in reply.lower()
+    # The reply must report the executed step, not a conversational answer.
+    assert "echoed ok" in reply.lower()
+    assert "1 steps done" in reply.lower()
+
+
+@pytest.mark.asyncio
+async def test_reply_does_not_claim_verification_it_did_not_do(tmp_path):
+    """`echo` has no checker, so the step ran but nothing confirmed it.
+
+    Reporting that as "verified" is the one dishonesty that makes every other
+    report worthless, so the wording has to distinguish the two.
+    """
+    from jarvis.main import JARVIS
+
+    app = JARVIS()
+    app.actions = build_engine(
+        tmp_path, steps=[{"tool": "echo", "args": {"text": "ok"}}]
+    )
+    task = await app.actions.execute("say ok")
+
+    assert task.steps[0].ok, "the step ran"
+    assert not task.steps[0].verified, "but nothing confirmed it"
+    assert "none independently verifiable" in JARVIS._spoken_result(task)
 
 
 # ---- 3. model router -------------------------------------------------------

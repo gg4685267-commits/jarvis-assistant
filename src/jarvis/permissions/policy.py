@@ -8,7 +8,9 @@ Three ideas, kept separate on purpose:
 
 Some actions are non-negotiable. `ALWAYS_CONFIRM_CATEGORIES` cannot be lowered
 by any permission level, and blocked commands are never offered for approval at
-all — the difference between "ask me" and "no".
+all — the difference between "ask me" and "no". `HARD_DENIED_CATEGORIES` is the
+"no" end of that: it is evaluated before anything else and no level, score or
+confirmation can reach past it.
 """
 
 from __future__ import annotations
@@ -39,6 +41,15 @@ class PermissionLevel(str, Enum):
     STANDARD = "standard"
     TRUSTED = "trusted"
 
+
+#: Capabilities that are refused outright and are never offered for approval,
+#: at any permission level. This is a stronger statement than
+#: `ALWAYS_CONFIRM_CATEGORIES`: that list says "ask first", this one says
+#: "there is no question to ask". A capability listed here cannot be lowered by
+#: `PermissionLevel.TRUSTED`, by a confidence score, or by a recorded workflow;
+#: the enforcement lives in `jarvis.safety.financial`, and this is how the
+#: permission layer agrees with it rather than quietly contradicting it.
+HARD_DENIED_CATEGORIES = frozenset({"financial_transaction"})
 
 #: Capabilities that always require explicit approval, at every permission
 #: level. Mirrors the always-confirm list shown during calibration.
@@ -93,6 +104,14 @@ class PermissionPolicy:
         always_confirm: bool = False,
     ) -> PolicyDecision:
         """Decide what approval an action needs."""
+        # Checked before everything else so no later branch can reach past it.
+        if capability in HARD_DENIED_CATEGORIES:
+            return PolicyDecision(
+                ApprovalRequirement.EXPLICIT,
+                f"'{capability}' is hard-denied and cannot be approved",
+                blocked=True,
+            )
+
         if capability in ALWAYS_CONFIRM_CATEGORIES:
             return PolicyDecision(
                 ApprovalRequirement.EXPLICIT,

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
+from .answer import AnswerTool
 from .base import Tool
 from .browser.session import BrowserSession
 from .apps import app_tools
@@ -35,6 +36,7 @@ from .computer.windows import (
 )
 from .files.operations import (
     CopyFileTool,
+    CreateDirectoryTool,
     CreateFileTool,
     DeleteFileTool,
     MoveFileTool,
@@ -67,6 +69,7 @@ def file_tools() -> List[Tool]:
     return [
         SearchFilesTool(),
         ReadFileTool(),
+        CreateDirectoryTool(),
         CreateFileTool(),
         CopyFileTool(),
         MoveFileTool(),
@@ -91,6 +94,7 @@ def all_tools(
     """
     tools = computer_tools() + file_tools() + terminal_tools() + document_tools()
     tools.append(SummarizeTool(llm=llm, perception=perception))
+    tools.append(AnswerTool(llm=llm))
     if include_browser:
         # App skills ride on the same browser session.
         tools += browser_tools(browser_session) + app_tools(browser_session)

@@ -11,7 +11,7 @@ import json
 import pytest
 
 from jarvis.core.types import RiskLevel
-from jarvis.planner.planner import PlanError, Planner, extract_json
+from jarvis.planner.planner import PLACEHOLDER, PlanError, Planner, extract_json
 from jarvis.tools.base import Tool, ToolResult
 from jarvis.tools.registry import ToolRegistry
 
@@ -185,3 +185,243 @@ async def test_multi_step_plan_preserves_order(registry):
 
     assert [s.index for s in steps] == [0, 1]
     assert [s.tool for s in steps] == ["open_application", "type_text"]
+
+
+# --- placeholder detection ------------------------------------------------
+#
+# Every case below was emitted by the live 4B model during a planning probe.
+# Each one produces a syntactically valid plan that executes cleanly and does
+# the wrong thing, which is exactly the failure the guard exists to stop.
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "C:/Users/USER/Desktop/demo.txt",
+        r"C:\Users\USERNAME\Documents\notes.txt",
+        "C:/Users/YourUser/Desktop",
+        "/tmp/screen_capture.png",
+        "/home/user/report.pdf",
+        "The screen shows the active window titled: [title].",
+        "[insert the summary here]",
+        "<project_dir>/main.py",
+        "path/to/file.txt",
+        r"C:\Users\CurrentUser\Desktop",
+    ],
+)
+def test_placeholder_is_detected(value):
+    assert PLACEHOLDER.search(value), f"{value!r} should be rejected as a placeholder"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        r"C:\Users\Gautam Garg\Desktop\demo.txt",
+        "C:/Users/Gautam Garg/Downloads",
+        # A real account that merely starts with the same letters.
+        r"C:\Users\usercentric\notes.txt",
+        # Text the user genuinely asked to type must survive untouched.
+        "Remember to file the [2026] tax return",
+        "hello world",
+        "notepad",
+        "*.pdf",
+        "https://example.com/search?q=weather",
+    ],
+)
+def test_real_values_are_not_placeholders(value):
+    assert not PLACEHOLDER.search(value), f"{value!r} is a real value, not a placeholder"
+
+
+@pytest.mark.asyncio
+async def test_plan_with_a_guessed_username_is_rejected(registry):
+    """The live failure: a plan that writes to the wrong user's desktop."""
+    llm = StubLLM(
+        plan_json(
+            [
+                {
+                    "intent": "write the file",
+                    "tool": "open_application",
+                    "args": {"target": "C:/Users/USER/Desktop/demo.txt"},
+                }
+            ]
+        )
+    )
+
+    with pytest.raises(PlanError, match="placeholder"):
+        await Planner(llm, registry).plan("put a file on my desktop")
+
+
+# --- deterministic plan repair --------------------------------------------
+#
+# A 4B model does not reliably follow an instruction in a tool description.
+# These cover the repairs that make it right anyway, each from an observed
+# live failure.
+
+
+class ClipboardLike(Tool):
+    """A tool with a required argument the model kept forgetting."""
+
+    name = "clipboard"
+    description = "Read or write the clipboard."
+    risk = RiskLevel.LOW
+    category = "test"
+    parameters = {
+        "type": "object",
+        "properties": {"action": {"type": "string"}, "text": {"type": "string"}},
+        "required": ["action"],
+    }
+
+    async def run(self, args, ctx):
+        return ToolResult.success(self.name)
+
+
+class SearchLike(Tool):
+    name = "search_files"
+    description = "Find files, with sort_by for size or modified."
+    risk = RiskLevel.SAFE
+    category = "test"
+    read_only = True
+    parameters = {
+        "type": "object",
+        "properties": {
+            "directory": {"type": "string"},
+            "pattern": {"type": "string"},
+            "sort_by": {"type": "string"},
+        },
+        "required": ["directory"],
+    }
+
+    async def run(self, args, ctx):
+        return ToolResult.success(self.name)
+
+
+@pytest.fixture
+def repair_registry():
+    registry = ToolRegistry()
+    registry.register_all([ClipboardLike(), SearchLike(), FakeTool("open_application")])
+    return registry
+
+
+@pytest.mark.asyncio
+async def test_a_step_missing_a_required_argument_is_dropped(repair_registry):
+    """The live failure: `clipboard` with no `action` died at execution and
+    took the step that actually answered the question down with it."""
+    llm = StubLLM(
+        plan_json(
+            [
+                {"intent": "scratch", "tool": "clipboard", "args": {"text": "819.4"}},
+                {"intent": "open it", "tool": "open_application", "args": {"target": "notepad"}},
+            ]
+        )
+    )
+
+    _, steps = await Planner(llm, repair_registry).plan("do the thing")
+
+    assert [s.tool for s in steps] == ["open_application"]
+    assert steps[0].index == 0, "the surviving step is renumbered"
+
+
+@pytest.mark.asyncio
+async def test_a_plan_of_only_unrunnable_steps_fails_loudly(repair_registry):
+    llm = StubLLM(
+        plan_json([{"intent": "scratch", "tool": "clipboard", "args": {"text": "x"}}])
+    )
+
+    with pytest.raises(PlanError, match="unrunnable"):
+        await Planner(llm, repair_registry).plan("do the thing")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_text,expected",
+    [
+        ("which pdf is biggest", "size"),
+        ("find the largest file in downloads", "size"),
+        ("what is the smallest image here", "size"),
+        ("show me the newest screenshot", "modified"),
+        ("which file did I edit most recently", "modified"),
+    ],
+)
+async def test_a_superlative_request_supplies_the_ordering(
+    repair_registry, request_text, expected
+):
+    """Told to sort and asked which is biggest, the model still sent neither."""
+    llm = StubLLM(
+        plan_json(
+            [{"intent": "find", "tool": "search_files", "args": {"directory": "D:/x"}}]
+        )
+    )
+
+    _, steps = await Planner(llm, repair_registry).plan(request_text)
+
+    assert steps[0].args["sort_by"] == expected
+
+
+@pytest.mark.asyncio
+async def test_an_ordinary_search_is_left_alone(repair_registry):
+    llm = StubLLM(
+        plan_json(
+            [{"intent": "find", "tool": "search_files", "args": {"directory": "D:/x"}}]
+        )
+    )
+
+    _, steps = await Planner(llm, repair_registry).plan("find my pdfs")
+
+    assert "sort_by" not in steps[0].args
+
+
+@pytest.mark.asyncio
+async def test_an_ordering_the_model_chose_is_not_overridden(repair_registry):
+    llm = StubLLM(
+        plan_json(
+            [
+                {
+                    "intent": "find",
+                    "tool": "search_files",
+                    "args": {"directory": "D:/x", "sort_by": "modified"},
+                }
+            ]
+        )
+    )
+
+    _, steps = await Planner(llm, repair_registry).plan("which is biggest")
+
+    assert steps[0].args["sort_by"] == "modified"
+
+
+# --- tool descriptions reach the model intact -----------------------------
+
+
+def test_an_abbreviation_does_not_truncate_a_description():
+    """`"...".split(". ")` cut search_files at "(e.g" and the model never
+    learned it could sort, so "which PDF is biggest" was unanswerable."""
+    from jarvis.planner.planner import first_sentence
+
+    text = "Find files by glob (e.g. '*.pdf' in Downloads), with sort_by. Second."
+
+    assert first_sentence(text).endswith("with sort_by.")
+
+
+def test_first_sentence_stops_at_the_first_real_full_stop():
+    from jarvis.planner.planner import first_sentence
+
+    assert first_sentence("One thing. Two thing. Three.") == "One thing."
+
+
+def test_first_sentence_is_bounded():
+    from jarvis.planner.planner import DESCRIPTION_CHARS, first_sentence
+
+    assert len(first_sentence("word " * 200)) <= DESCRIPTION_CHARS
+
+
+def test_the_catalog_shows_the_sort_hint_the_model_needs():
+    """End to end: the real tool, the real renderer, the text the model sees."""
+    from jarvis.tools.catalog import build_registry
+
+    catalog = Planner(None, build_registry(include_browser=False))._tool_catalog(
+        "which pdf is biggest"
+    )
+    line = next(l for l in catalog.splitlines() if l.startswith("- search_files"))
+
+    assert "sort_by" in line
+    assert "size" in line

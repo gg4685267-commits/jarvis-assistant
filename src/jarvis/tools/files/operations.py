@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -49,9 +50,14 @@ def guard_path(path: Path, *, writing: bool) -> None:
 
 class SearchFilesTool(Tool):
     name = "search_files"
+    # The planner shows the model only the first sentence of a description, so
+    # sort_by has to live in it: an earlier version explained sorting in the
+    # second sentence, the model never saw it, and "which PDF is biggest" came
+    # back as "I cannot tell, the data has no sizes".
     description = (
-        "Find files matching a glob pattern under a directory, for example "
-        "'*.pdf' in the Downloads folder."
+        "Find files by glob pattern in a directory, where sort_by='size' or "
+        "'modified' with details=true returns each file's size and date - the "
+        "only way to answer which file is biggest, newest or smallest."
     )
     parameters = {
         "type": "object",
@@ -63,6 +69,14 @@ class SearchFilesTool(Tool):
             },
             "recursive": {"type": "boolean", "description": "Search subfolders"},
             "limit": {"type": "integer", "description": "Max results (default 50)"},
+            "details": {
+                "type": "boolean",
+                "description": "Return size and modified date with each file",
+            },
+            "sort_by": {
+                "type": "string",
+                "description": "name | size | modified (largest/newest first)",
+            },
         },
         "required": ["directory"],
     }
@@ -70,33 +84,89 @@ class SearchFilesTool(Tool):
     category = "files"
     read_only = True
 
+    #: Sorting by anything but name forces a stat() per file, which also means
+    #: the caller wanted the numbers - so asking to sort implies details.
+    SORT_KEYS = {"name", "size", "modified"}
+
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         directory = resolve(args["directory"])
         pattern = str(args.get("pattern") or "*")
         recursive = bool(args.get("recursive", False))
         limit = max(1, min(int(args.get("limit", 50)), 500))
 
+        sort_by = str(args.get("sort_by") or "").lower().strip()
+        if sort_by and sort_by not in self.SORT_KEYS:
+            raise ToolError(
+                f"cannot sort by {sort_by!r}; use one of {sorted(self.SORT_KEYS)}"
+            )
+        # Asking for the biggest file and getting back bare paths is a dead end:
+        # the model has nothing to compare and correctly says so. Sorting is
+        # therefore always accompanied by the numbers it sorted on.
+        details = bool(args.get("details", False)) or sort_by in ("size", "modified")
+
         if not directory.is_dir():
             raise ToolError(f"not a directory: {directory}")
 
-        def search() -> List[str]:
+        def search() -> List[Path]:
             globber = directory.rglob if recursive else directory.glob
-            found: List[str] = []
+            found: List[Path] = []
             try:
                 for item in globber(pattern):
                     if item.is_file():
-                        found.append(str(item))
-                        if len(found) >= limit:
+                        found.append(item)
+                        # An unsorted search can stop as soon as it has enough;
+                        # a sorted one must see everything before it can know
+                        # which the largest actually is.
+                        if not sort_by and len(found) >= limit:
                             break
             except (PermissionError, OSError) as e:
                 self.logger.debug(f"search stopped early: {e}")
             return found
 
-        matches = await asyncio.get_running_loop().run_in_executor(None, search)
+        found = await asyncio.get_running_loop().run_in_executor(None, search)
+
+        if not details and not sort_by:
+            matches = [str(p) for p in found[:limit]]
+            return ToolResult.success(
+                self.name,
+                output=matches,
+                observation=f"found {len(matches)} file(s) matching {pattern!r}",
+            )
+
+        rows = []
+        for path in found:
+            try:
+                stat = path.stat()
+            except OSError:
+                # A file that vanished between the glob and the stat is simply
+                # not there any more; reporting it with a made-up size is worse.
+                continue
+            rows.append(
+                {
+                    "path": str(path),
+                    "name": path.name,
+                    "size_bytes": stat.st_size,
+                    "modified": datetime.fromtimestamp(stat.st_mtime).isoformat(
+                        timespec="seconds"
+                    ),
+                }
+            )
+
+        if sort_by == "size":
+            rows.sort(key=lambda r: r["size_bytes"], reverse=True)
+        elif sort_by == "modified":
+            rows.sort(key=lambda r: r["modified"], reverse=True)
+        elif sort_by == "name":
+            rows.sort(key=lambda r: r["name"].lower())
+
+        rows = rows[:limit]
+        biggest = f", largest {rows[0]['name']}" if sort_by == "size" and rows else ""
         return ToolResult.success(
             self.name,
-            output=matches,
-            observation=f"found {len(matches)} file(s) matching {pattern!r}",
+            output=rows,
+            observation=(
+                f"found {len(rows)} file(s) matching {pattern!r}{biggest}"
+            ),
         )
 
 
@@ -139,6 +209,50 @@ class ReadFileTool(Tool):
                 f"{', truncated' if truncated else ''})"
             ),
             truncated=truncated,
+        )
+
+
+class CreateDirectoryTool(Tool):
+    name = "create_directory"
+    description = "Create a folder, including any parent folders it needs."
+    parameters = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Folder to create"},
+        },
+        "required": ["path"],
+    }
+    risk = RiskLevel.MEDIUM
+    category = "files"
+
+    async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
+        path = resolve(args["path"])
+        guard_path(path, writing=True)
+
+        if path.is_file():
+            raise ToolError(f"{path} already exists and is a file, not a folder")
+
+        if ctx.dry_run:
+            return ToolResult.success(
+                self.name, output=str(path), observation=f"would create {path.name}/"
+            )
+
+        existed = path.is_dir()
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            raise ToolError(f"could not create {path}: {e}")
+
+        if not path.is_dir():
+            raise ToolError(f"{path} was not created")
+
+        return ToolResult.success(
+            self.name,
+            output=str(path),
+            observation=(
+                f"{path.name}/ already existed" if existed
+                else f"created folder {path}"
+            ),
         )
 
 

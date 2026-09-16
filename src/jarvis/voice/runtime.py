@@ -1,0 +1,574 @@
+"""The persistent voice runtime: microphone in, verified action out.
+
+What this replaces was not a runtime at all. `main.py` recorded on a hotkey
+press, transcribed, reasoned and spoke, in one straight line, with no state
+anyone could observe, no wake word, and an "interrupt" that cancelled an
+asyncio task while the audio kept playing. `perception/voice.py` had a nicer
+state machine but nothing called it. This module is the loop that was missing,
+built out of the pieces that already exist - `AudioCapture` for the
+microphone, `FastPathRouter` for routing, `LatencyTracker` for the numbers.
+
+The pipeline, and where each stage's cost is paid:
+
+    MIC -> VAD -------------------- free, local, always on
+        -> WAKE ------------------- one short local transcription
+        -> COMMAND ---------------- reuses that same transcription
+        -> ROUTE ------------------ microseconds, no model
+        -> EXECUTE ---------------- a tool, or the planner if it must
+        -> VERIFY ----------------- the existing engine's verifier
+        -> TTS -------------------- one synthesis, interruptible
+
+The single biggest latency win here is not a faster model. It is that
+"jarvis, open chrome" is transcribed *once*: the wake detector already has
+the words after the wake phrase, so there is no second listen and no second
+transcription. A wake word that costs an extra round trip is a wake word that
+makes the assistant feel slower than a keyboard.
+
+The second win is that barge-in is real. While speech is playing, a VAD
+monitor listens on the microphone; the instant it hears the user, it calls
+`AudioPlayer.stop()`, which aborts the output stream rather than politely
+asking a background thread to finish.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from ..fastpath.latency import LatencyTracker
+from .commands import RouteKind, VoiceCommandRouter, VoiceIntent, VoiceRoute
+from .player import AudioPlayer, PlaybackResult
+from .vad import FRAME_SAMPLES, SAMPLE_RATE, SpeechSegmenter, StreamingVAD, VadConfig
+
+logger = logging.getLogger("jarvis.voice.runtime")
+
+
+class VoicePhase(str, Enum):
+    """Every state the runtime can be observed in, including the bad ones."""
+
+    IDLE = "idle"
+    LISTENING = "listening"
+    WAKE_DETECTED = "wake_detected"
+    TRANSCRIBING = "transcribing"
+    THINKING = "thinking"
+    EXECUTING = "executing"
+    SPEAKING = "speaking"
+    BARGE_IN = "barge_in"
+    CANCELLED = "cancelled"
+    ERROR = "error"
+
+    @property
+    def interruptible(self) -> bool:
+        return self in (VoicePhase.SPEAKING, VoicePhase.THINKING, VoicePhase.EXECUTING)
+
+
+@dataclass
+class VoiceLoopConfig:
+    """Tuning that a person might reasonably want to change."""
+
+    require_wake: bool = True
+    #: After JARVIS replies, listen briefly without needing the wake word
+    #: again - a conversation should not require re-addressing every sentence.
+    follow_up_seconds: float = 8.0
+    max_utterance_seconds: float = 30.0
+    barge_in: bool = True
+    #: Longest a reply may play before the barge-in monitor gives up waiting.
+    max_speech_seconds: float = 60.0
+    reconnect_backoff_seconds: float = 1.0
+    max_backoff_seconds: float = 15.0
+
+
+@dataclass
+class TurnLatency:
+    """The numbers the performance gate actually asks for, per turn."""
+
+    wake_to_transcript_ms: float = 0.0
+    transcript_to_first_action_ms: float = 0.0
+    first_action_to_verified_ms: float = 0.0
+    tts_ms: float = 0.0
+    barge_in_ms: float = 0.0
+    total_ms: float = 0.0
+
+    def to_dict(self) -> Dict[str, float]:
+        return {k: round(v, 1) for k, v in self.__dict__.items() if v}
+
+
+@dataclass
+class VoiceTurn:
+    """One utterance, from audio to spoken answer."""
+
+    transcript: str = ""
+    route: Optional[VoiceRoute] = None
+    reply: Optional[str] = None
+    latency: TurnLatency = field(default_factory=TurnLatency)
+    ok: bool = False
+    error: Optional[str] = None
+    woke: bool = True
+    model_calls: int = 0
+    phases: Tuple[str, ...] = ()
+    at: datetime = field(default_factory=datetime.now)
+
+    @property
+    def instant(self) -> bool:
+        return bool(self.route and self.route.instant)
+
+
+class SoundDeviceMicrophone:
+    """The real microphone, wrapping the `AudioCapture` that already exists.
+
+    `AudioCapture` records an utterance and stops on silence, which is exactly
+    what a command needs. It has no notion of "is anyone talking right now",
+    which is exactly what barge-in needs, so that half is added here as a
+    short-lived stream that is opened only while JARVIS is speaking.
+    """
+
+    def __init__(self, capture: Any = None, vad_config: Optional[VadConfig] = None):
+        self.capture = capture
+        self.vad_config = vad_config or VadConfig()
+        self.logger = logger
+        self._stop_monitor = False
+
+    @classmethod
+    def build(cls, vad_config: Optional[VadConfig] = None) -> Optional["SoundDeviceMicrophone"]:
+        """Build against real hardware, or return None and say why."""
+        try:
+            from ..audio.capture import AudioCapture
+
+            config = vad_config or VadConfig()
+            return cls(
+                AudioCapture(
+                    speech_threshold=config.speech_threshold,
+                    silence_duration_ms=config.silence_ms,
+                    start_timeout_ms=config.start_timeout_ms,
+                ),
+                config,
+            )
+        except Exception as e:
+            logger.warning(f"microphone unavailable: {e}")
+            return None
+
+    async def record_utterance(self, max_seconds: float = 30.0) -> Any:
+        audio = await self.capture.record_until_silence(max_duration_seconds=int(max_seconds))
+        return audio if audio is not None and len(audio) else None
+
+    async def wait_for_speech(self, timeout_seconds: float) -> bool:
+        """True as soon as the user starts talking, False if they never do."""
+        return await asyncio.get_running_loop().run_in_executor(
+            None, self._monitor_blocking, timeout_seconds
+        )
+
+    def _monitor_blocking(self, timeout_seconds: float) -> bool:  # pragma: no cover - hardware
+        import sounddevice as sd
+
+        vad = StreamingVAD(self.vad_config)
+        deadline = time.monotonic() + timeout_seconds
+        self._stop_monitor = False
+        try:
+            with sd.InputStream(
+                samplerate=SAMPLE_RATE, channels=1, blocksize=FRAME_SAMPLES, dtype="float32"
+            ) as stream:
+                consecutive = 0
+                while time.monotonic() < deadline and not self._stop_monitor:
+                    frame, _ = stream.read(FRAME_SAMPLES)
+                    if vad.is_speech(frame.reshape(-1)):
+                        consecutive += 1
+                        if consecutive >= self.vad_config.trigger_frames:
+                            return True
+                    else:
+                        consecutive = 0
+        except Exception as e:
+            self.logger.debug(f"barge-in monitor stopped: {e}")
+        return False
+
+    def stop_monitor(self) -> None:
+        self._stop_monitor = True
+
+
+class VoiceLoop:
+    """Voice as a persistent, observable, interruptible runtime."""
+
+    def __init__(
+        self,
+        *,
+        mic: Any = None,
+        transcriber: Any = None,
+        tts: Any = None,
+        player: Optional[AudioPlayer] = None,
+        wake: Any = None,
+        router: Optional[VoiceCommandRouter] = None,
+        bus: Any = None,
+        on_command: Optional[Callable] = None,
+        config: Optional[VoiceLoopConfig] = None,
+        latency: Optional[LatencyTracker] = None,
+    ):
+        self.mic = mic
+        self.transcriber = transcriber
+        self.tts = tts
+        self.player = player or AudioPlayer()
+        self.wake = wake
+        self.router = router or VoiceCommandRouter()
+        self.bus = bus
+        self.on_command = on_command
+        self.config = config or VoiceLoopConfig()
+        self.latency = latency or LatencyTracker()
+        self.logger = logger
+
+        self.phase = VoicePhase.IDLE
+        self.turns: List[VoiceTurn] = []
+        self.last_reply: Optional[str] = None
+        self.running = False
+        self.errors = 0
+        self.reconnects = 0
+        self.barge_ins = 0
+        self._cancel = asyncio.Event()
+        self._stop = asyncio.Event()
+        self._phase_history: List[str] = []
+        self._register_controls()
+
+    # ---- state -------------------------------------------------------------
+
+    async def _to(self, phase: VoicePhase) -> None:
+        if phase is self.phase:
+            return
+        previous, self.phase = self.phase, phase
+        self._phase_history.append(phase.value)
+        del self._phase_history[:-200]
+        self.logger.debug(f"voice {previous.value} -> {phase.value}")
+        if self.bus is None:
+            return
+        try:
+            from ..events.bus import EventType
+
+            await self.bus.emit(
+                EventType.VOICE_STATE_CHANGED,
+                {"from": previous.value, "to": phase.value},
+                source="voice",
+            )
+        except Exception as e:
+            self.logger.debug(f"voice event failed: {e}")
+
+    def cancel(self) -> bool:
+        """Abandon the current turn. Returns whether there was one to abandon."""
+        if self.phase in (VoicePhase.IDLE, VoicePhase.CANCELLED):
+            return False
+        self._cancel.set()
+        self.player.stop()
+        self.logger.info(f"voice turn cancelled during {self.phase.value}")
+        return True
+
+    def blocked_reason(self) -> Optional[str]:
+        """Why the loop cannot run, checked rather than assumed."""
+        if self.mic is None:
+            return "no microphone source configured"
+        if self.transcriber is None:
+            return "no transcription available (install faster-whisper or set OPENAI_API_KEY)"
+        return None
+
+    # ---- the loop ----------------------------------------------------------
+
+    async def run(self) -> None:
+        """Listen continuously until stopped. Survives device failures."""
+        blocked = self.blocked_reason()
+        if blocked:
+            self.logger.error(f"voice loop not started: {blocked}")
+            await self._to(VoicePhase.ERROR)
+            return
+
+        self.running = True
+        self._stop.clear()
+        backoff = self.config.reconnect_backoff_seconds
+        self.logger.info("voice loop online")
+
+        try:
+            while self.running and not self._stop.is_set():
+                try:
+                    spoke = await self._one_exchange()
+                    backoff = self.config.reconnect_backoff_seconds
+                    if not spoke:
+                        await asyncio.sleep(0)  # yield; stay responsive
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    self.errors += 1
+                    self.reconnects += 1
+                    self.logger.error(f"voice loop error ({self.errors}): {e}")
+                    await self._to(VoicePhase.ERROR)
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, self.config.max_backoff_seconds)
+                    await self._to(VoicePhase.IDLE)
+        finally:
+            self.running = False
+            await self._to(VoicePhase.IDLE)
+            self.logger.info("voice loop stopped")
+
+    async def stop(self) -> None:
+        self.running = False
+        self._stop.set()
+        self.player.stop()
+
+    async def _one_exchange(self) -> bool:
+        """One listen-act-speak cycle. True if anything was actually said."""
+        await self._to(VoicePhase.LISTENING)
+        audio = await self.mic.record_utterance(self.config.max_utterance_seconds)
+        if audio is None:
+            await self._to(VoicePhase.IDLE)
+            return False
+
+        turn = await self.handle_utterance(audio)
+        if turn.reply:
+            outcome = await self.say(turn.reply)
+            # A reply invites an answer: keep listening without the wake word,
+            # unless the user already cut in (in which case we are mid-turn).
+            if outcome.completed and self.config.follow_up_seconds > 0:
+                await self._follow_up()
+        await self._to(VoicePhase.IDLE)
+        return bool(turn.transcript)
+
+    async def _follow_up(self) -> None:
+        """A short wake-free window right after speaking."""
+        try:
+            await self._to(VoicePhase.LISTENING)
+            audio = await asyncio.wait_for(
+                self.mic.record_utterance(self.config.follow_up_seconds),
+                timeout=self.config.follow_up_seconds + 2.0,
+            )
+        except (asyncio.TimeoutError, Exception):
+            return
+        if audio is None:
+            return
+        turn = await self.handle_utterance(audio, require_wake=False)
+        if turn.reply:
+            await self.say(turn.reply)
+
+    # ---- one utterance -----------------------------------------------------
+
+    async def handle_utterance(
+        self, audio: Any, *, require_wake: Optional[bool] = None
+    ) -> VoiceTurn:
+        """Wake-check, transcribe, route, execute. The testable core."""
+        self._cancel.clear()
+        mark = len(self._phase_history)
+        started = time.perf_counter()
+        turn = VoiceTurn()
+        needs_wake = self.config.require_wake if require_wake is None else require_wake
+
+        try:
+            transcript = await self._transcribe(audio, needs_wake, turn, started)
+            if transcript is None:
+                turn.phases = tuple(self._phase_history[mark:])
+                return turn
+            turn.transcript = transcript
+
+            if self._cancel.is_set():
+                await self._to(VoicePhase.CANCELLED)
+                turn.error = "cancelled"
+                turn.phases = tuple(self._phase_history[mark:])
+                return turn
+
+            await self._to(VoicePhase.THINKING)
+            route = self.router.route(transcript)
+            turn.route = route
+            turn.model_calls = 1 if route.model_call_needed else 0
+            turn.latency.transcript_to_first_action_ms = (
+                time.perf_counter() - started
+            ) * 1000 - turn.latency.wake_to_transcript_ms
+
+            action_started = time.perf_counter()
+            turn.reply = await self._act(route)
+            turn.latency.first_action_to_verified_ms = (
+                time.perf_counter() - action_started
+            ) * 1000
+            turn.ok = True
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self.errors += 1
+            self.logger.error(f"voice turn failed: {e}")
+            await self._to(VoicePhase.ERROR)
+            turn.error = str(e)
+            turn.reply = "Something went wrong handling that."
+        finally:
+            turn.latency.total_ms = (time.perf_counter() - started) * 1000
+            turn.phases = tuple(self._phase_history[mark:])
+            self._record(turn)
+
+        return turn
+
+    async def _transcribe(
+        self, audio: Any, needs_wake: bool, turn: VoiceTurn, started: float
+    ) -> Optional[str]:
+        """Get the command text, spending as few transcriptions as possible."""
+        if needs_wake and self.wake is not None:
+            available, why = self.wake.available()
+            if available:
+                result = await self.wake.evaluate(audio)
+                turn.woke = result.woke
+                if not result.woke:
+                    self.logger.debug(f"not addressed to JARVIS: {result.reason}")
+                    await self._to(VoicePhase.IDLE)
+                    return None
+                await self._to(VoicePhase.WAKE_DETECTED)
+                turn.latency.wake_to_transcript_ms = (time.perf_counter() - started) * 1000
+                # The wake pass already transcribed this audio locally. Reusing
+                # its text is the difference between one hop and three.
+                if result.command:
+                    return result.command
+                if result.transcript:
+                    return ""  # addressed, but nothing asked yet
+            else:
+                self.logger.debug(f"wake check skipped: {why}")
+
+        await self._to(VoicePhase.TRANSCRIBING)
+        text = await self.transcriber.transcribe(audio)
+        turn.latency.wake_to_transcript_ms = (time.perf_counter() - started) * 1000
+        return (text or "").strip() or None
+
+    async def _act(self, route: VoiceRoute) -> Optional[str]:
+        """Answer locally, run a control handler, or hand off to the engine."""
+        if route.kind is RouteKind.SPOKEN_REPLY:
+            return route.reply
+
+        if route.kind is RouteKind.CONTROL:
+            handler = self.router.handler_for(route.intent)
+            if handler is None:
+                return "I don't have that wired up yet."
+            await self._to(VoicePhase.EXECUTING)
+            result = handler(route)
+            if asyncio.iscoroutine(result):
+                result = await result
+            return str(result) if result else None
+
+        if self.on_command is None:
+            return "I can't act on that right now."
+
+        await self._to(VoicePhase.EXECUTING)
+        result = self.on_command(route)
+        if asyncio.iscoroutine(result):
+            result = await result
+        return str(result) if result else None
+
+    # ---- speaking, interruptibly -------------------------------------------
+
+    async def say(self, text: str) -> PlaybackResult:
+        """Speak, and stop the instant the user talks over it."""
+        if not text or self.tts is None:
+            return PlaybackResult(played=False, reason="nothing to say")
+
+        await self._to(VoicePhase.SPEAKING)
+        self.last_reply = text
+        synth_started = time.perf_counter()
+        try:
+            audio = await self.tts.synthesize(text)
+        except Exception as e:
+            self.logger.error(f"synthesis failed: {e}")
+            await self._to(VoicePhase.ERROR)
+            return PlaybackResult(played=False, reason=str(e))
+
+        if not audio:
+            return PlaybackResult(played=False, reason="synthesis returned nothing")
+        tts_ms = (time.perf_counter() - synth_started) * 1000
+        self.latency.record("tts", tts_ms)
+
+        if not (self.config.barge_in and hasattr(self.mic, "wait_for_speech")):
+            return await self.player.play(audio)
+
+        playback = asyncio.create_task(self.player.play(audio))
+        monitor = asyncio.create_task(self.mic.wait_for_speech(self.config.max_speech_seconds))
+
+        done, _ = await asyncio.wait({playback, monitor}, return_when=asyncio.FIRST_COMPLETED)
+
+        if monitor in done and not playback.done():
+            interrupted = False
+            try:
+                interrupted = bool(monitor.result())
+            except Exception as e:
+                self.logger.debug(f"barge-in monitor failed: {e}")
+            if interrupted:
+                stop_started = time.perf_counter()
+                self.player.stop()
+                barge_ms = (time.perf_counter() - stop_started) * 1000
+                self.barge_ins += 1
+                self.latency.record("barge_in", barge_ms)
+                await self._to(VoicePhase.BARGE_IN)
+                result = await playback
+                result.stopped = True
+                result.reason = "interrupted by user"
+                self.logger.info(f"barge-in honoured in {barge_ms:.1f} ms")
+                return result
+
+        if not monitor.done():
+            if hasattr(self.mic, "stop_monitor"):
+                self.mic.stop_monitor()
+            monitor.cancel()
+        result = await playback
+        try:
+            await monitor
+        except (asyncio.CancelledError, Exception):
+            pass
+        return result
+
+    # ---- runtime controls --------------------------------------------------
+
+    def _register_controls(self) -> None:
+        """Assistant-level commands the loop can answer about itself."""
+        self.router.register_control(VoiceIntent.REPEAT, self._repeat)
+        self.router.register_control(VoiceIntent.CANCEL, self._cancel_control)
+
+    def _repeat(self, _route: VoiceRoute) -> str:
+        return self.last_reply or "I haven't said anything yet."
+
+    def _cancel_control(self, _route: VoiceRoute) -> str:
+        return "Cancelled." if self.cancel() else "Nothing to cancel."
+
+    # ---- reporting ---------------------------------------------------------
+
+    def _record(self, turn: VoiceTurn) -> None:
+        self.turns.append(turn)
+        del self.turns[:-50]
+        latency = turn.latency
+        if latency.wake_to_transcript_ms:
+            self.latency.record("wake_to_transcript", latency.wake_to_transcript_ms)
+        if latency.transcript_to_first_action_ms:
+            self.latency.record(
+                "transcript_to_first_action", latency.transcript_to_first_action_ms
+            )
+        if latency.first_action_to_verified_ms:
+            self.latency.record(
+                "first_action_to_verified", latency.first_action_to_verified_ms
+            )
+        if latency.total_ms:
+            self.latency.record("voice_turn", latency.total_ms)
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "phase": self.phase.value,
+            "running": self.running,
+            "blocked": self.blocked_reason(),
+            "turns": len(self.turns),
+            "errors": self.errors,
+            "reconnects": self.reconnects,
+            "barge_ins": self.barge_ins,
+            "wake": self.wake.stats() if self.wake is not None else None,
+            "routing": self.router.stats(),
+        }
+
+    def metrics(self) -> Dict[str, Any]:
+        """The performance-gate numbers, measured rather than estimated."""
+        answered = [t for t in self.turns if t.transcript]
+        model_calls = sum(t.model_calls for t in answered)
+        return {
+            "latency_ms": self.latency.summary(),
+            "turns": len(answered),
+            "model_calls": model_calls,
+            "model_calls_per_turn": (
+                round(model_calls / len(answered), 3) if answered else 0.0
+            ),
+            "instant_turns": sum(1 for t in answered if t.instant),
+            "barge_ins": self.barge_ins,
+            "errors": self.errors,
+        }

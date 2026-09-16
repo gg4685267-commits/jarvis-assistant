@@ -18,10 +18,14 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from ..permissions.audit import AuditLog
-from ..tools.base import ExecutionStatus, ToolContext
+from ..tools.base import ExecutionStatus, ToolContext, ToolResult
 from ..tools.runner import ToolRunner
 from ..verification.verifier import Verifier, VerificationOutcome
 from .recovery import RecoveryPlanner
+from .references import (
+    referenced_steps,
+    resolve as resolve_references,
+)
 from .task import Step, StepStatus, Task, TaskStatus
 
 logger = logging.getLogger("jarvis.tasks.engine")
@@ -269,6 +273,18 @@ class TaskEngine:
                 task,
             )
 
+            # References to earlier steps are resolved now rather than at plan
+            # time: only now does the referenced result exist. Resolving here
+            # also means a retry re-reads the latest value instead of reusing a
+            # stale substitution from the failed attempt.
+            step.args, unresolved = resolve_references(step.args, task.steps)
+            if unresolved is not None:
+                self.logger.warning(f"step {step.index + 1}: {unresolved}")
+                step.result = ToolResult.failure(step.tool, unresolved)
+                step.status = StepStatus.FAILED
+                await self._recover(task, step, ctx)
+                return
+
             result = await self.runner.execute(step.tool, step.args, ctx)
             step.result = result
 
@@ -336,10 +352,15 @@ class TaskEngine:
                         f"{step.tool} claimed success but {verification.detail}"
                     )
                     step.status = StepStatus.FAILED
-                    if not self._can_retry(step, attempt):
+                    if not self._can_retry(step, attempt, contradicted=True):
                         if await self._recover(task, step, ctx, verification):
                             return
                         return
+                    await asyncio.sleep(min(0.5 * attempt, 2.0))
+                    self.logger.info(
+                        f"Re-running step {step.index + 1} ({step.tool}); "
+                        f"verification contradicted attempt {attempt}"
+                    )
                     continue
 
                 step.status = StepStatus.SUCCEEDED
@@ -373,6 +394,12 @@ class TaskEngine:
         for step in task.steps[start : start + self.max_parallel]:
             tool = self.runner.registry.get_tool(step.tool)
             if tool is None or not getattr(tool, "read_only", False):
+                break
+
+            # A step that reads an earlier step's output is only independent of
+            # the steps that already finished. Referencing anything from this
+            # batch onwards would race its own input, so the batch stops here.
+            if any(number > start for number in referenced_steps(step.args)):
                 break
 
             target = self._target_of(step)
@@ -575,12 +602,18 @@ class TaskEngine:
         )
         return step.status == StepStatus.SUCCEEDED
 
-    def _can_retry(self, step: Step, attempt: int) -> bool:
+    def _can_retry(self, step: Step, attempt: int, *, contradicted: bool = False) -> bool:
         if attempt > self.max_retries:
             return False
         if step.tool in NEVER_RETRY:
             self.logger.info(f"Not retrying {step.tool}; it may have taken effect")
             return False
+        # A contradicted step is retryable by definition: the tool returned
+        # SUCCESS, so the result status says nothing about whether the world
+        # actually changed. Judging it by `result.status` would refuse every
+        # retry the verification loop exists to trigger.
+        if contradicted:
+            return True
         if step.result and step.result.status not in RETRYABLE:
             return False
         return True

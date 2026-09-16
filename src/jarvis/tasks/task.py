@@ -74,6 +74,17 @@ class Step:
     def ok(self) -> bool:
         return self.status == StepStatus.SUCCEEDED
 
+    @property
+    def verified(self) -> bool:
+        """Whether a checker actually confirmed this step against the world.
+
+        `ok` only says the step was not marked failed; most tools have no
+        checker and come back UNVERIFIABLE. Conflating the two lets JARVIS
+        claim it verified work it merely attempted, which is the one kind of
+        dishonesty that makes every other report untrustworthy.
+        """
+        return self.ok and (self.verification or "").startswith("confirmed")
+
     def describe(self) -> str:
         return f"{self.index + 1}. {self.intent} [{self.tool}]"
 

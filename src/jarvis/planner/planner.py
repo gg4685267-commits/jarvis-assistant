@@ -69,13 +69,37 @@ PLACEHOLDER = re.compile(
     | \b (?: CurrentUser | YourUserName ) \b   # invented Windows home dirs
     | \b (?: example|placeholder|somefile|filename )
         \. (?: txt|pdf|py|docx|json ) \b
+
+    # Observed live: the model writes "C:/Users/USER/Desktop/..." when it does
+    # not know the real account name. The path is syntactically valid, so
+    # nothing downstream catches it - the file is simply created in the wrong
+    # place and the step reports success.
+    | \b Users [\\/] (?: USER | USERNAME | user | username | YourUser )
+        (?= [\\/] | $ )
+
+    # Observed live: "/tmp/screen_capture.png" on a Windows-only assistant.
+    # Path.resolve() silently turns it into C:\tmp\..., so the screenshot is
+    # written somewhere the user will never look.
+    | ^ / (?: tmp | home | var | usr | etc | opt | mnt ) (?: / | $ )
+
+    # Square-bracket fill-ins the model leaves for itself. Deliberately a
+    # closed list: a bare [word] rule would reject legitimate text a user
+    # actually asked to type.
+    | \[ \s* (?: insert | your ) \b [^\]]* \]
+    | \[ \s* (?: title | name | path | value | filename | file name
+              | text | content | url | link | date | number )
+        \s* \]
     """,
-    re.IGNORECASE | re.VERBOSE,
+    re.IGNORECASE | re.VERBOSE | re.MULTILINE,
 )
 
 #: Never pruned from the catalog: cheap, safe, and needed by most recoveries.
+#: `answer` is here because relevance ranking kept dropping it - and when it was
+#: absent the model reached for whatever remained, typing "what is 17% of 4820"
+#: into the clipboard rather than answering it. A tool the model cannot see is a
+#: capability the system does not have.
 ESSENTIAL_TOOLS = frozenset(
-    {"search_files", "read_file", "list_windows", "get_active_window"}
+    {"search_files", "read_file", "list_windows", "get_active_window", "answer"}
 )
 
 PLANNER_SYSTEM_PROMPT = """Plan a desktop task as tool calls.
@@ -86,6 +110,17 @@ Rules:
 - Use the real paths given in context; never guess a username or path.
 - Focus a window before typing into it. Prefer browser tools over coordinates.
 - "expectation" states what must be TRUE afterwards; it is verified.
+
+If the user is ASKING something rather than telling you to do something, use
+the "answer" tool. Never type a question into a window.
+
+To use what an earlier step found, write {{stepN.output}} in an argument -
+N is the step's position, starting at 1. Do not guess a value you could
+reference instead.
+
+  [{"tool":"search_files","args":{"directory":"...","pattern":"*.pdf"}},
+   {"tool":"answer","args":{"question":"which of these is biggest?",
+                            "context":"{{step1.output}}"}}]
 
 JSON only:
 {"intent":"what the user wants","steps":[{"intent":"...","tool":"...","args":{},"expectation":"..."}]}"""
@@ -202,6 +237,62 @@ def normalise_request(text: str) -> str:
     return " ".join(re.findall(r"[a-z]+", str(text).lower()))
 
 
+#: Words that open a genuine question. "Can", "could" and "would" are absent on
+#: purpose: "can you open notepad" is an instruction wearing a question mark.
+INTERROGATIVES = frozenset(
+    {"what", "whats", "who", "whose", "when", "where", "why", "which", "how"}
+)
+
+#: Politeness that turns an instruction into question shape without turning it
+#: into a question.
+POLITE_PREFIXES = ("can you", "could you", "would you", "will you", "please")
+
+
+#: How much of a tool description the model is shown. Every tool pays this on
+#: every plan, so it stays small - but not so small that the sentence naming a
+#: tool's key argument gets cut in half.
+DESCRIPTION_CHARS = 165
+
+#: Abbreviations whose full stop does not end a sentence. `"...".split(". ")`
+#: looked harmless and silently truncated `search_files` to "Find files
+#: matching a glob pattern under a directory (e.g" - so the model never learned
+#: the tool could sort by size, and answered "which PDF is biggest" with "I
+#: cannot tell". A tool the model is shown incorrectly is worse than one it is
+#: not shown at all.
+_ABBREVIATIONS = ("e.g.", "i.e.", "etc.", "vs.", "approx.", "cf.")
+
+
+def first_sentence(text: str) -> str:
+    """The opening sentence of a description, without splitting an abbreviation."""
+    body = " ".join(str(text or "").split())
+    if not body:
+        return ""
+
+    guarded = body
+    for index, abbreviation in enumerate(_ABBREVIATIONS):
+        guarded = guarded.replace(abbreviation, f"\x00{index}\x00")
+
+    head = re.split(r"(?<=[.!?])\s", guarded, maxsplit=1)[0]
+
+    for index, abbreviation in enumerate(_ABBREVIATIONS):
+        head = head.replace(f"\x00{index}\x00", abbreviation)
+
+    return head[:DESCRIPTION_CHARS].rstrip()
+
+
+def is_question(request: str) -> bool:
+    """Whether the user is asking something rather than instructing."""
+    raw = str(request).strip().lower()
+    if not raw:
+        return False
+    if any(raw.startswith(prefix) for prefix in POLITE_PREFIXES):
+        return False
+    words = normalise_request(raw).split()
+    if words and words[0] in INTERROGATIVES:
+        return True
+    return raw.endswith("?")
+
+
 @dataclass(frozen=True)
 class Gap:
     """A capability the request asked for and the plan did not provide."""
@@ -273,7 +364,9 @@ class Planner:
         # A plan that quietly does less than it was asked is the worst failure
         # mode available: it executes cleanly and reports success. One targeted
         # retry costs a few seconds; a silently incomplete plan costs trust.
-        gap = self.missing_capability(request, steps)
+        gap = self.missing_capability(request, steps) or self.unanswered_question(
+            request, steps
+        )
         if gap:
             self.logger.info(f"plan omitted {gap.action!r}; asking once more")
             messages.append(
@@ -311,6 +404,7 @@ class Planner:
             )
 
         steps: List[Step] = []
+        dropped: List[str] = []
         for index, raw in enumerate(raw_steps):
             if not isinstance(raw, dict):
                 raise PlanError(f"step {index + 1} is not an object")
@@ -340,6 +434,22 @@ class Planner:
                 raise PlanError(f"step {index + 1} has non-object args")
 
             args = self._check_arguments(index, tool, args)
+            args = self._strengthen(tool, args, self._request)
+
+            missing = self.registry.get_tool(tool).validate(args)
+            if missing is not None:
+                # The step cannot run as written. Observed live: the model
+                # emitted `clipboard({"text": ...})` with no `action`, which
+                # died at execution and took the rest of the plan - including
+                # the step that actually answered the question - down with it.
+                # Dropping it here costs nothing a broken step would have
+                # achieved, and the gap checks below still demand a replan if
+                # what was dropped mattered.
+                self.logger.info(
+                    f"dropping step {index + 1} ({tool}): {missing}"
+                )
+                dropped.append(tool)
+                continue
 
             steps.append(
                 Step(
@@ -347,11 +457,79 @@ class Planner:
                     tool=tool,
                     args=args,
                     expectation=(str(raw["expectation"]) if raw.get("expectation") else None),
-                    index=index,
+                    index=len(steps),
                 )
             )
 
+        if not steps:
+            raise PlanError(
+                "every step was unrunnable as written "
+                f"({', '.join(dropped) or 'no usable steps'})"
+            )
+
         return intent, self.prune(steps, self._request)
+
+    #: Superlatives about files, and the ordering each one needs. A plain
+    #: `search_files` answers "find my PDFs"; it cannot answer "find the
+    #: biggest", because bare paths carry no sizes.
+    SUPERLATIVES: tuple = (
+        ("size", {"biggest", "largest", "smallest", "big", "large", "size", "heaviest"}),
+        ("modified", {"newest", "latest", "oldest", "recent", "recently", "newer"}),
+    )
+
+    def _strengthen(self, tool: str, args: Dict[str, Any], request: str) -> Dict[str, Any]:
+        """Supply an argument the request needs and the model left out.
+
+        Prompting was not enough here. Told in the tool description that
+        `sort_by='size'` was the only way to answer "which is biggest", the 4B
+        model still called `search_files` with just a directory and a pattern,
+        and the answer step then reported - accurately - that it had been given
+        paths with no sizes in them. The request plainly asks for an ordering,
+        so the ordering is supplied rather than hoped for.
+        """
+        if tool != "search_files" or args.get("sort_by"):
+            return args
+
+        words = set(normalise_request(request).split())
+        for order, triggers in self.SUPERLATIVES:
+            if words & triggers:
+                self.logger.info(
+                    f"request asks for a superlative; sorting search_files by {order}"
+                )
+                return {**args, "sort_by": order}
+        return args
+
+    def unanswered_question(self, request: str, steps: List[Step]) -> Optional["Gap"]:
+        """A question the plan does not actually answer.
+
+        Observed live, twice, with different results from the same request:
+        "what is 17 percent of 4820" was planned once as `type_text` and once
+        as `clipboard`. Both executed cleanly, both reported success, and
+        neither told the user anything. A small model reaches for whatever
+        tool is in front of it, so prompting is not enough on its own.
+
+        The test is deliberately two-sided, because either half alone would
+        misfire. "Can you open notepad" is question-shaped but is an
+        instruction, so polite forms are not treated as questions at all. "What
+        windows are open" *is* a question, but `list_windows` genuinely answers
+        it - so a plan that produces information anywhere is left alone. What
+        remains is the real fault: a question whose plan only writes.
+        """
+        if not is_question(request):
+            return None
+        if not self.registry.is_available("answer"):
+            return None
+
+        for step in steps:
+            if step.tool == "answer":
+                return None
+            tool = self.registry.get_tool(step.tool)
+            if tool is not None and getattr(tool, "read_only", False):
+                # Something in this plan looks at the world and reports back,
+                # which is what the question asked for.
+                return None
+
+        return Gap(action="answer the question", tools=frozenset({"answer"}))
 
     def missing_capability(self, request: str, steps: List[Step]) -> Optional["Gap"]:
         """Whether the plan skipped something the request plainly asked for.
@@ -430,22 +608,29 @@ class Planner:
         """Drop observation steps a small model adds out of habit.
 
         A 4B model reliably prefixes plans with "first, look at the windows" -
-        harmless but slow, and each extra step is another chance to fail. Since
-        every argument in a plan is a literal, an observation step's output is
-        never consumed by a later step, so removing it cannot change what the
-        plan does.
+        harmless but slow, and each extra step is another chance to fail. An
+        observation whose result nothing reads is pure latency.
 
-        Two guards keep this honest: a plan is never emptied, and a step the
-        user actually asked for ("what windows are open") is kept.
+        Three guards keep this honest: a plan is never emptied, a step the user
+        actually asked for ("what windows are open") is kept, and a step some
+        later step references is kept - dropping that one would delete the
+        input its successor was written to consume.
         """
         if len(steps) <= 1:
             return steps
+
+        from ..tasks.references import referenced_steps, renumber_references
+
+        consumed: set[int] = set()
+        for step in steps:
+            consumed.update(referenced_steps(step.args))
 
         asked = normalise_request(request)
         kept = [
             step
             for step in steps
-            if step.tool not in self.READ_ONLY
+            if step.index + 1 in consumed
+            or step.tool not in self.READ_ONLY
             or any(word in asked for word in step.tool.split("_"))
         ]
 
@@ -455,6 +640,17 @@ class Planner:
         if len(kept) < len(steps):
             dropped = [s.tool for s in steps if s not in kept]
             self.logger.info(f"pruned {len(dropped)} observation-only step(s): {dropped}")
+
+        # Pruning renumbers what is left, so "{{step3.output}}" would quietly
+        # come to mean a different step - the worst kind of breakage, since the
+        # plan stays valid and executes against the wrong data. References are
+        # rewritten to follow the steps they were pointing at.
+        renumbered = {
+            step.index + 1: position + 1 for position, step in enumerate(kept)
+        }
+        for step in kept:
+            if any(referenced_steps(step.args)):
+                step.args = renumber_references(step.args, renumbered)
 
         for index, step in enumerate(kept):
             step.index = index
@@ -495,7 +691,7 @@ class Planner:
             )
             lines.append(
                 f"- {row['name']}({args}){'!' if row['confirms'] else ''}: "
-                f"{row['description'].split('. ')[0][:90]}"
+                f"{first_sentence(row['description'])}"
             )
         return "\n".join(lines)
 

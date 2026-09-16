@@ -97,20 +97,28 @@ async def cmd_tools(args, project_root: Path) -> int:
 
 
 async def cmd_execute(args, project_root: Path) -> int:
+    from ..brain.models import build_default_router
     from ..config import Config
-    from ..llm.client import LMStudioClient
 
     s = Style()
     config = Config(
         env_file=str(project_root / ".env"),
         config_file=str(project_root / "config" / "settings.yaml"),
     )
-    lm = config.get_lm_studio_config()
-    llm = LMStudioClient(base_url=lm["base_url"], model=lm["model"])
+    # The same router the voice runtime uses. A bare LMStudioClient here meant
+    # `jarvis execute` had no cloud fallback and lost schema-constrained
+    # decoding, so the CLI planned measurably worse than the voice path did.
+    llm = build_default_router(config=config)
 
     if not await llm.health_check():
-        print(f"\n  LM Studio is not reachable at {lm['base_url']}.")
-        print("  Start it, load a model, and enable the local server.\n")
+        reachable = await llm.refresh_availability()
+        print("\n  No model provider is reachable.")
+        for name, ok in reachable.items():
+            print(f"    {name:<10} {'ok' if ok else 'unavailable'}")
+        print(
+            "  Start LM Studio (Developer -> Start Server) or set "
+            "ANTHROPIC_API_KEY / OPENAI_API_KEY in .env.\n"
+        )
         return 2
 
     engine = get_engine(project_root, llm=llm)

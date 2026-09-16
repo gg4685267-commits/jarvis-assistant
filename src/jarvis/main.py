@@ -19,6 +19,7 @@ from .perception import PerceptionRuntime
 from .perception.voice import VoiceRuntime
 from .speech.stt import SpeechToText
 from .speech.tts import TextToSpeech
+from .voice.player import AudioPlayer
 from .tasks.action_engine import ActionEngine
 
 
@@ -62,6 +63,8 @@ class JARVIS:
         self.voice: VoiceRuntime | None = None
         self.hotkey: PushToTalkHotkey | None = None
         self.bus = get_bus()
+        self.player = AudioPlayer()
+        self.voice_loop = None
 
         self.calibration = build_engine(PROJECT_ROOT)
         self.profile = None
@@ -187,6 +190,8 @@ class JARVIS:
             if self.perception is not None:
                 self.perception.voice = self.voice
 
+            self.voice_loop = self._build_voice_loop(microphone)
+
             # Automations: those configured by hand, plus every habit the user
             # has explicitly approved. Nothing self-arms.
             self.automation = AutomationEngine(
@@ -229,6 +234,14 @@ class JARVIS:
 
         if self.perception is not None:
             await self.perception.start()
+
+        # Always-on listening only when a local wake word can gate it; the
+        # hotkey stays available either way.
+        if self.voice_loop is not None and self.voice_loop.config.require_wake:
+            self._workers.append(
+                asyncio.create_task(self.voice_loop.run(), name="voice")
+            )
+            self.logger.info("Voice loop listening for the wake word")
         if self.automation is not None and self.automation.rules:
             self._workers.append(
                 asyncio.create_task(self.automation.run(), name="automation")
@@ -274,6 +287,8 @@ class JARVIS:
 
         if self.voice is not None:
             self.voice.interrupt()
+        if self.voice_loop is not None:
+            await self.voice_loop.stop()
         if self.perception is not None:
             await self.perception.stop()
         if self.automation is not None:
@@ -328,10 +343,28 @@ class JARVIS:
                  f"{len(self.automation.rules)} rule(s)" if self.automation else ""),
             line("EVENT BUS", self.bus is not None),
             line("SECURITY", bool(self.actions), "policy + estop + audit"),
+            line("PAYMENT", bool(self.actions), "HARD DENY - financial guard ahead of every tool"),
+            line("FAST PATH", bool(self.actions and getattr(self.actions, "fastpath", None)),
+                 "deterministic intents, no model call"),
+            line("CONTROL", bool(self.actions and getattr(self.actions, "controller", None)),
+                 "browser > UIA > app > window > OS input (arbitrated)"),
+            line("TASTE", bool(self.actions and getattr(self.actions, "taste", None)),
+                 "evidence-weighted preferences"),
+            line("WAKE", bool(self.voice_loop and self.voice_loop.config.require_wake),
+                 self._wake_summary()),
+            line("BARGE-IN", bool(self.voice_loop and self.voice_loop.config.barge_in),
+                 "VAD monitor stops playback mid-sentence"),
             line("TASK STATE", bool(self.actions and self.actions.task_store), "durable"),
             "",
         ]
         return "\n".join(rows)
+
+    def _wake_summary(self) -> str:
+        """What the wake word is, or precisely why there isn't one."""
+        if self.voice_loop is None or self.voice_loop.wake is None:
+            return "no voice loop"
+        ok, why = self.voice_loop.wake.available()
+        return ", ".join(self.voice_loop.wake.config.words) if ok else why
 
     def _model_summary(self) -> str:
         """Which providers answered the last probe."""
@@ -386,6 +419,122 @@ class JARVIS:
         )
         return None
 
+    def _build_voice_loop(self, microphone: bool):
+        """Wire the persistent voice runtime out of the pieces already built.
+
+        Wake detection deliberately requires a *local* transcriber: gating the
+        room on a cloud API would mean streaming ambient audio off the machine.
+        When only cloud STT is configured the loop still works, but on
+        push-to-talk rather than always-on listening, and says so.
+        """
+        from .voice.commands import VoiceCommandRouter, VoiceIntent
+        from .voice.runtime import SoundDeviceMicrophone, VoiceLoop, VoiceLoopConfig
+        from .voice.wake import WakeConfig, WakeWordDetector
+
+        mic = SoundDeviceMicrophone.build() if microphone else None
+
+        local = None
+        try:
+            from .speech.local_stt import LocalSpeechToText
+
+            if LocalSpeechToText.available():
+                local = LocalSpeechToText(
+                    model_size=self.preference("voice", "wake_model_size", "tiny"),
+                    language=self._stt_language(),
+                )
+        except Exception as e:
+            self.logger.debug(f"local wake transcriber unavailable: {e}")
+
+        wake = WakeWordDetector(
+            WakeConfig(
+                words=tuple(
+                    self.preference("voice", "wake_words", ["jarvis", "hey jarvis"])
+                ),
+                enabled=bool(self.preference("voice", "wake_enabled", True)),
+            ),
+            transcriber=local,
+            path=PROJECT_ROOT / "data" / "wake.json",
+        )
+
+        router = VoiceCommandRouter(
+            fastpath=self.actions.fastpath if self.actions else None
+        )
+        router.register_control(VoiceIntent.PAUSE_PERCEPTION, self._voice_pause_perception)
+        router.register_control(VoiceIntent.RESUME_PERCEPTION, self._voice_resume_perception)
+        router.register_control(VoiceIntent.TASK_STATUS, self._voice_task_status)
+        router.register_control(VoiceIntent.STOP_TASK, self._voice_stop_task)
+        router.register_control(VoiceIntent.CONTINUE_TASK, self._voice_continue_task)
+
+        loop = VoiceLoop(
+            mic=mic,
+            transcriber=self.stt,
+            tts=self.tts,
+            player=self.player,
+            wake=wake,
+            router=router,
+            bus=self.bus,
+            on_command=self._run_voice_route,
+            config=VoiceLoopConfig(
+                require_wake=wake.available()[0],
+                follow_up_seconds=float(
+                    self.preference("voice", "follow_up_seconds", 8.0)
+                ),
+            ),
+        )
+        blocked = loop.blocked_reason()
+        if blocked:
+            self.logger.warning(f"Voice loop degraded: {blocked}")
+        return loop
+
+    async def _run_voice_route(self, route):
+        """Execute a routed voice command through the one execution path."""
+        from .voice.commands import RouteKind
+
+        if self.actions is None:
+            return "My execution engine isn't up yet."
+
+        if route.kind is RouteKind.TOOL and route.tool_name:
+            # Already resolved to a tool, so skip context assembly and the
+            # planner - but still go through policy, verification and audit.
+            result = await self.actions.run_tool(route.tool_name, route.tool_args)
+            if result.ok:
+                return result.observation or result.summary or "Done."
+            return f"That didn't work: {result.error or 'unknown failure'}"
+
+        task = await self.actions.execute(route.text)
+        return self._spoken_result(task)
+
+    # ---- voice controls, answered by the runtime itself ---------------------
+
+    def _voice_pause_perception(self, _route) -> str:
+        if self.perception is None:
+            return "Screen perception isn't running."
+        self.perception.pause("voice command")
+        return "Perception paused."
+
+    def _voice_resume_perception(self, _route) -> str:
+        if self.perception is None:
+            return "Screen perception isn't running."
+        self.perception.resume()
+        return "Perception resumed."
+
+    def _voice_task_status(self, _route) -> str:
+        active = self.actions.active_tasks() if self.actions else []
+        if not active:
+            return "Nothing running right now."
+        return "; ".join(task.brief() for task in active[:3])
+
+    def _voice_stop_task(self, _route) -> str:
+        if self.actions is None:
+            return "Nothing to stop."
+        stopped = self.actions.emergency_stop("voice command")
+        return f"Stopped {stopped} action(s)." if stopped else "Nothing was running."
+
+    async def _voice_continue_task(self, _route) -> str:
+        if self.actions is None:
+            return "Nothing to continue."
+        return (await self.actions.continue_my_work())["summary"]
+
     def _on_hotkey_pressed(self) -> None:
         """Hotkey callback. Runs on pynput's listener thread, not the event loop."""
         if self._busy:
@@ -396,7 +545,31 @@ class JARVIS:
         asyncio.run_coroutine_threadsafe(self._handle_voice_input(), self._loop)
 
     async def _handle_voice_input(self) -> None:
-        """Record → transcribe → reason → speak."""
+        """Push-to-talk: one turn through the same runtime the loop uses.
+
+        The hotkey skips the wake word - pressing the key *is* the address -
+        but everything after it is the shared path, so a push-to-talk turn and
+        an always-on turn produce the same states, metrics and barge-in.
+        """
+        if self.voice_loop is not None and self.voice_loop.blocked_reason() is None:
+            self._busy = True
+            try:
+                audio = await self.voice_loop.mic.record_utterance(30.0)
+                if audio is None:
+                    self.logger.warning("No audio captured")
+                    return
+                turn = await self.voice_loop.handle_utterance(audio, require_wake=False)
+                if turn.transcript:
+                    self.logger.info(f"User: {turn.transcript}")
+                if turn.reply:
+                    self.logger.info(f"JARVIS: {turn.reply}")
+                    await self.voice_loop.say(turn.reply)
+            except Exception as e:
+                self.logger.error(f"Voice turn failed: {e}")
+            finally:
+                self._busy = False
+            return
+
         self._busy = True
         try:
             self.logger.info("Listening...")
@@ -461,13 +634,23 @@ class JARVIS:
     def _spoken_result(task) -> str:
         """Say what actually happened, never more than was verified."""
         succeeded = sum(1 for step in task.steps if step.ok)
+        verified = sum(1 for step in task.steps if step.verified)
 
         if task.status.value == "succeeded":
             if not task.steps:
                 return task.intent or "Done."
             done = task.steps[-1].result
             detail = done.observation if done and done.observation else ""
-            return f"Done. {succeeded} of {len(task.steps)} steps verified. {detail}".strip()
+            # Only claim verification for the steps a checker actually
+            # confirmed; the rest ran without contradiction, which is a
+            # weaker statement and is phrased as one.
+            if verified == len(task.steps):
+                claim = f"All {verified} steps verified."
+            elif verified:
+                claim = f"{succeeded} steps done, {verified} verified."
+            else:
+                claim = f"{succeeded} steps done (none independently verifiable)."
+            return f"Done. {claim} {detail}".strip()
 
         if task.status.value == "cancelled":
             return "Cancelled."
@@ -498,28 +681,17 @@ class JARVIS:
             return "hi"
         return "en"
 
-    @staticmethod
-    def _final_reply(task_state) -> str | None:
-        """Last assistant message, ignoring trailing tool/system output."""
-        for msg in reversed(task_state.conversation_history):
-            if msg.role == ConversationRole.ASSISTANT and msg.content.strip():
-                return msg.content
-        return None
-
     async def _play_audio(self, audio_bytes: bytes) -> None:
-        """Play synthesized speech."""
-        import sounddevice as sd
-        import soundfile as sf
+        """Play synthesized speech through the interruptible player.
 
-        def _play() -> None:
-            data, samplerate = sf.read(io.BytesIO(audio_bytes))
-            sd.play(data, samplerate)
-            sd.wait()
-
-        try:
-            await asyncio.get_running_loop().run_in_executor(None, _play)
-        except Exception as e:
-            self.logger.error(f"Audio playback error: {e}")
+        This used to import `soundfile`, which is in requirements.txt but is
+        not installed here - so every reply raised ModuleNotFoundError and
+        JARVIS was silently mute. The player decodes WAV with the standard
+        library and, unlike the old `sd.wait()` in a thread, can be stopped.
+        """
+        result = await self.player.play(audio_bytes)
+        if not result.played:
+            self.logger.error(f"Audio playback failed: {result.reason}")
 
 
 async def main() -> None:
