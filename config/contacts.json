@@ -1,0 +1,13 @@
+{
+  "_comment": "The contact book the identity layer resolves names against. Aliases are how you address someone out loud; the canonical name must match the chat exactly, because that is what gets verified before anything is typed. Nothing here can send a message on its own: send_message stays always-confirm, HIGH risk, and can never reach the DIRECT tier.",
+  "contacts": [
+    {
+      "id": "mata-sri",
+      "name": "Mata Sri",
+      "aliases": ["mummy", "mumy", "mataji", "mata shri", "mata sri", "maa", "mom", "mother"],
+      "relationship": "mother",
+      "channels": ["whatsapp"],
+      "source": "user_statement"
+    }
+  ]
+}

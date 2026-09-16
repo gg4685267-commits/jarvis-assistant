@@ -495,6 +495,99 @@ an utterance, on the 30% of utterances that warm at all.
 excluded from `SPECULATABLE` despite being DIRECT (closing an editor can lose
 unsaved work) and so is `copy_text` (the clipboard has one slot).
 
+## Wiring cycle (2026-09-16) - two built things finally called
+
+Full suite **1583 passed, 23 deselected** (1561 + 22 in `tests/test_contacts.py`).
+
+Both subsystems wired here already existed, were tested, and were reached by
+nothing in `src/`. A grep settled it: `PersonRegistry(` and the reflex arc's
+`observe`/`confirm` appeared **only in test files**. `ActionEngine` built a
+bare `FastPathRouter()`, so the identity layer was unreachable from the
+running assistant, and `reflex/` predicted into an empty room.
+
+### The contact book (`graph/contacts.py`)
+
+`PersonRegistry` resolves names but does not persist them; the graph
+persists edges but an alias is not an edge. "mummy" is not a fact about the
+world, it is how one operator addresses one person - so aliases needed their
+own store. `config/contacts.json`, loaded at startup, hand-editable.
+
+`load_contacts()` is deliberately total: missing file, unreadable file,
+malformed JSON and malformed record all return or skip rather than raise.
+One bad record is skipped alone rather than discarding the file, because a
+typo in the ninth contact silently unregistering the other eight is exactly
+how a message reaches the wrong chat.
+
+**The non-regression that mattered.** Attaching an *empty* registry is worse
+than attaching none: `resolve()` returns UNKNOWN for every name, so each
+"message X" becomes "I don't have a contact called X" - a confident refusal
+built from zero information, replacing a planner attempt that might have
+worked. So the router gets `people=self.people or None`: the book is
+attached only when it holds someone. A test pins the old behaviour for the
+empty case.
+
+`config/contacts.json` ships with one contact, the 2026-09-11 misfire's
+intended recipient, aliased across both spellings seen in practice
+(`mata sri` / `mata shri`) plus `mummy|mataji|maa|mom|mother`. Resolution
+changes nothing about authority: `send_message` stays `always_confirm`,
+`RiskLevel.HIGH`, and `SEND_MESSAGE` can never reach DIRECT - a test asserts
+that with the recipient fully resolved.
+
+**A measured limit of the aliases, found by running them.** The bare
+phrasing takes a *single token* as the recipient, so `mummy` and `mataji`
+resolve end to end but `whatsapp mata shri hello` extracts
+person="mata", message="shri hello" and comes back as a question. Adding
+"mata" as a single-token alias would make it resolve - and would draft a
+message whose body is "shri hello", her own name eaten into the text. The
+question is the better outcome, so "mata" is deliberately *not* an alias
+and a test pins that.
+
+### The reflex arc (`ActionEngine.execute`)
+
+`observe()` before routing, `confirm(route.intent)` after. Untrained the
+model is silent by design, so the observation costs a vector build and
+returns None - but `confirm` is the point: NEXT.md has said since the reflex
+cycle that "real accuracy needs real `confirm()` data", and there was no
+code path producing any. Now every request produces one sample.
+
+`Intent.UNKNOWN` is excluded because `vector.LABELS` is built as
+`tuple(i for i in Intent if i is not Intent.UNKNOWN)` - recording it would
+put a label in the training set that the net has no output slot for.
+
+**Honest about what the signal is.** `route.intent` is the *classifier's*
+label, not verified ground truth. A net trained on it learns to anticipate
+the regex layer - which is legitimately the thing being pre-warmed, but is
+not the same as learning the user, and the accuracy it eventually reports
+will be accuracy against regex output. Said plainly in the code comment too.
+
+`_reflex_state` reads only already-cached perception (`world.screen
+.active_app`), never triggering a fresh observation: a screenshot to fill
+one slot of a 49-wide vector would cost more than everything the fast path
+saves. Broken or absent perception yields `""`, under test.
+
+Wiring changed no behaviour of either subsystem: the reflex arc still holds
+no tool registry, and a test re-asserts the absence of `execute`/`run`/
+`act`/`dispatch` on the engine as wired, not just as constructed in isolation.
+
+### A 55x test-time fix, and what it revealed
+
+`tests/test_contacts.py` first ran in **35.12s** for 21 tests, 34.7s of it in
+two `execute()` calls. The engine was building its own model router and
+probing every provider; on a machine with no model that is tens of seconds of
+connection timeouts. `llm=object()` removed it: **0.63s**, same 21 tests.
+
+Worth noting as a measurement, not just a fix: the model blocker below is not
+only stopping planning, it is silently making anything that touches
+`ActionEngine.execute` slow.
+
+### Still not wired after this cycle
+
+`reflex/stream.py` (`StreamingRouter`) builds its own `FastPathRouter()` and
+is not connected to the voice loop - mid-utterance warming remains
+unreached from the runtime. `voice/commands.py` needed no change: `main.py`
+already passes `fastpath=self.actions.fastpath`, so the contact book reached
+the voice path the moment the engine's router got it.
+
 ## Bilingual + media cycle (2026-09-16)
 
 Full suite **1561 passed, 23 deselected**. New: `fastpath/hinglish.py` (25 tests),
