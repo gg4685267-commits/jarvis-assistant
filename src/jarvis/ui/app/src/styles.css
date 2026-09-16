@@ -1,0 +1,87 @@
+/* The page itself must be transparent: the Electron window is transparent,
+   and any opaque background here would paint a grey sheet over the desktop. */
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+}
+
+.hud {
+  position: relative;
+  width: 100vw;
+  height: 100vh;
+  /* Click-through is enforced by the shell, but this keeps it true in a
+     plain browser too, and lets the readout opt back in below. */
+  pointer-events: none;
+}
+
+.readout {
+  position: absolute;
+  right: 28px;
+  bottom: 28px;
+  min-width: 190px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(0, 243, 255, 0.22);
+  background: rgba(4, 10, 16, 0.55);
+  backdrop-filter: blur(9px);
+  color: #cfefff;
+  font: 12px/1.5 "Segoe UI", system-ui, sans-serif;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+
+.readout.interactive {
+  pointer-events: auto;
+  border-color: rgba(255, 51, 102, 0.5);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.row.muted {
+  color: rgba(207, 239, 255, 0.55);
+  font-size: 11px;
+}
+
+.row.mono {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  color: #00f3ff;
+}
+
+.row.dropped {
+  color: #ff3366;
+  font-size: 11px;
+}
+
+.phase {
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.12em;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #445;
+}
+
+.dot.live {
+  background: #00f3ff;
+  box-shadow: 0 0 10px #00f3ff;
+}
+
+.dot.offline {
+  background: #ff3366;
+}
+
+.dot.connecting {
+  background: #ffb020;
+}

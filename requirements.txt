@@ -43,3 +43,9 @@ pypdf>=4.0.0
 
 # Local OCR via the Windows engine (no external binary required)
 winsdk>=1.0.0b10
+
+# HUD backend - optional. The assistant runs without these; they are the
+# dependencies of *watching* it, imported lazily inside jarvis.ui.server.
+fastapi>=0.110.0
+uvicorn>=0.27.0
+websockets>=12.0

@@ -495,6 +495,96 @@ an utterance, on the 30% of utterances that warm at all.
 excluded from `SPECULATABLE` despite being DIRECT (closing an editor can lose
 unsaved work) and so is `copy_text` (the clipboard has one slot).
 
+## HUD cycle (2026-09-16) - the oldest unbuilt decision, built
+
+Full suite **1653 passed, 28 deselected, 47.5s** (1633 + 20). `hud/` has
+been "decided but not built" since the first entry in this file; `src/jarvis/ui/`
+held one empty `__init__.py`. It now holds a backend, a shell and a renderer.
+
+### The rule the whole design serves
+
+**A display must never slow the thing it displays.** `TelemetryHub.publish()`
+is synchronous, non-blocking, and never awaits a client. Each subscriber owns
+a bounded deque; one that stops reading loses frames and raises its `dropped`
+counter while the producer continues untouched.
+
+Dropping is correct rather than a compromise: telemetry describes *now*, so a
+frame from four seconds ago redrawn late is worse than a frame skipped - the
+same reasoning `reflex/peer.py` applies to stale peer state.
+
+Measured: `publish()` with **50 stalled subscribers costs 6.7 us**. A full
+turn watched by 25 dead clients: **5.198 ms**, against **4.492 ms** with
+nobody watching. Not zero - about 0.7 ms, partly loop-order warmup - but
+bounded and paid by the watcher, not the work.
+
+### Backend (`ui/hub.py`, `ui/server.py`)
+
+FastAPI: `/health`, `/api/latency`, and `/ws/telemetry`. A connecting client
+gets a `hello` carrying current span percentiles, so a HUD attaching
+mid-session can draw immediately instead of waiting for the user to speak,
+then one message per frame plus a 5 s heartbeat - without one, an idle
+assistant is indistinguishable from a dead backend.
+
+Bound to `127.0.0.1`, never `0.0.0.0`. This stream narrates what is on the
+operator's screen and which contacts are being addressed.
+
+`fastapi` is imported *inside* `create_app`, so the assistant never needs it
+to start; it is the dependency of watching, not of running. Added to
+`requirements.txt` as optional.
+
+**A bug worth recording, because it fails silently.** The first four socket
+tests failed with a bare `WebSocketDisconnect` and no traceback - the handler
+never ran. Cause: `from __future__ import annotations` makes every annotation
+a *string*, and FastAPI resolves `"WebSocket"` against the module globals -
+where it does not exist, because the import is local to `create_app`. The
+parameter was taken for a query field and every connection closed before the
+handler. A minimal app reproduced fine, which is what located it. That module
+now deliberately has no `__future__` import, with a comment saying why.
+
+### Shell (`ui/main.js`, `ui/preload.js`)
+
+Transparent, frameless, always-on-top, `skipTaskbar`, click-through by
+default. `setIgnoreMouseEvents(true, { forward: true })` - `forward` matters:
+without it the renderer stops receiving mouse movement entirely, so hover and
+cursor-follow freeze the moment click-through is on. `Ctrl+Shift+J` toggles
+interaction, `Ctrl+Shift+H` hides without dropping the GL context or socket.
+GPU rasterization flags set; `backgroundThrottling: false`, because a HUD
+that pauses when unfocused is useless. `contextIsolation` on, three functions
+exposed, no filesystem.
+
+### Renderer (`ui/app/`)
+
+React + `@react-three/fiber`, 5,000-point core in a custom shader. Two
+choices that decide whether it holds 60 FPS:
+
+- **Frames land in a ref, not React state.** A `setState` per frame is 60
+  reconciliations a second to move numbers only the GPU reads. React state
+  carries only what changes the DOM.
+- **The CPU fills the buffers once; the vertex shader does the motion.**
+  Recomputing 5,000 positions in JS per frame is the standard way to build a
+  particle field that hits 60 FPS in a demo and stutters under load.
+
+Colour springs `#00f3ff` (observing) to `#ff3366` (routing) via
+`@react-spring/three`; `uStress` is driven by the slowest measured span
+against a 50 ms budget, the point a person starts to feel delay.
+
+### Wired into the engine
+
+`ActionEngine` publishes PERCEIVE before routing, REASON after it (carrying
+the resolved intent, tier and span p50s) and MUTATE on the fast path.
+`_telemetry` swallows everything: the display is the least important thing in
+that call stack. A test drives the engine with an exploding hub and asserts
+the task still completes.
+
+### What is NOT verified
+
+The rendered output. Nothing here ran `npm install`, launched Electron, or
+measured a frame rate. Verified: the backend (20 tests) and that every
+frontend file compiles under esbuild 0.24. **60 FPS is a target, not a
+measurement** - the first `npm run dev` is the first real test of the visual
+layer, exactly as the barge-in figure was fiction until the sound card was in
+the path.
+
 ## Phase 3 (2026-09-16) - OpenRouter, and the first real workspace telemetry
 
 Full suite **1633 passed, 28 deselected, 53.7s** (1600 + 13 OpenRouter + 20

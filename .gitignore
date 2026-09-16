@@ -8,3 +8,7 @@ __pycache__/
 
 data/
 logs/
+
+# HUD frontend build artefacts and dependencies
+node_modules/
+src/jarvis/ui/app/dist/

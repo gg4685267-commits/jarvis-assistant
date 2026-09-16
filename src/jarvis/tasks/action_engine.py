@@ -40,6 +40,7 @@ from ..graph.people import PersonRegistry
 from ..reflex.engine import ReflexEngine
 from ..reflex.vector import ReflexState
 from ..taste.context import PreferenceContext
+from ..ui.hub import Phase, TelemetryHub, get_hub
 from ..taste.model import PreferenceStore
 from ..taste.observer import BehaviourObserver
 
@@ -62,6 +63,7 @@ class ActionEngine:
         perception=None,
         enable_memory: bool = True,
         people: Optional[PersonRegistry] = None,
+        telemetry: Optional[TelemetryHub] = None,
     ):
         root = Path(project_root or Path.cwd())
         self.root = root
@@ -133,6 +135,11 @@ class ActionEngine:
         # `confirm()` data that training needs; it holds no tool registry and
         # cannot execute anything it guesses.
         self.reflex = ReflexEngine(tracker=self.latency)
+
+        # The HUD's feed. Publishing to nobody is a few dict copies, and the
+        # hub drops frames rather than waiting for a watcher - so nothing
+        # here can slow a turn, whether a HUD is attached or not.
+        self.telemetry: TelemetryHub = telemetry if telemetry is not None else get_hub()
         self.taste = PreferenceStore(db_path=str(root / "data" / "taste.db"))
         self.taste_observer = BehaviourObserver(self.taste)
         self.taste_context = PreferenceContext(self.taste)
@@ -221,11 +228,20 @@ class ActionEngine:
         except Exception as e:
             logger.debug(f"reflex observation skipped: {e}")
 
+        self._telemetry(Phase.PERCEIVE, detail=request[:80])
+
         # Deterministic first: a known intent with a registered tool never
         # waits on context assembly or a model. Everything else still goes
         # through the same engine, verifier and permission gate below.
         with self.latency.span("intent_detection"):
             route = self.fastpath.route(request, known_workflows=self._workflow_names())
+
+        self._telemetry(
+            Phase.REASON,
+            intent=route.intent.value,
+            tier=route.tier.value,
+            spans=self._recent_spans(),
+        )
 
         # What the classifier settled on is the training signal. It is the
         # classifier's label, not proven ground truth - a net trained on it
@@ -327,6 +343,13 @@ class ActionEngine:
         task.intent = route.reason
         task.steps = [Step(intent=route.reason, tool=route.tool_name, args=dict(route.tool_args))]
         self.context_engine.add_turn("user", task.request)
+        self._telemetry(
+            Phase.MUTATE,
+            intent=route.intent.value,
+            tier=route.tier.value,
+            spans=self._recent_spans(),
+            detail=route.tool_name or "",
+        )
         self.audit.record(
             event="fast_path",
             task_id=task.id,
@@ -357,6 +380,38 @@ class ActionEngine:
             return [w.name for w in self.workflows.all()]
         except Exception:
             return []
+
+    def _telemetry(
+        self,
+        phase: "Phase",
+        *,
+        intent: str = "",
+        tier: str = "",
+        spans: Optional[dict] = None,
+        detail: str = "",
+    ) -> None:
+        """Publish one HUD frame. Never blocks, never raises into the turn.
+
+        The hub drops frames rather than waiting for a watcher, so this stays
+        a few dict copies whether a HUD is attached or not. Wrapped anyway:
+        the display is the least important thing in this method's call
+        stack, and it must not be able to fail a task.
+        """
+        try:
+            self.telemetry.publish(
+                phase, intent=intent, tier=tier, spans=spans, detail=detail
+            )
+        except Exception as e:  # pragma: no cover - defensive
+            logger.debug(f"telemetry publish skipped: {e}")
+
+    def _recent_spans(self) -> dict:
+        """Latest p50 per span, small enough to put on the wire every frame."""
+        try:
+            return {
+                name: stats["p50"] for name, stats in self.latency.summary().items()
+            }
+        except Exception:
+            return {}
 
     def observe_route(self, request: str, intent: Optional[Intent]) -> None:
         """Record a reflex sample for a request that skipped `execute`.
