@@ -23,6 +23,7 @@ from typing import Dict, Optional, Pattern, Tuple
 
 from ..tools.computer.apps import KNOWN_APPS
 from .hinglish import to_english
+from .phone_intents import match as phone_match
 
 logger = logging.getLogger("jarvis.fastpath")
 
@@ -40,6 +41,20 @@ class Intent(str, Enum):
     CONTINUE_TASK = "continue_task"
     SEND_MESSAGE = "send_message"
     PLAY = "play"
+    # ---- phone (§9) -------------------------------------------------------
+    # §9's MESSAGE_CONTACT is SEND_MESSAGE above, and its OPEN_APPLICATION is
+    # OPEN_APP. Neither is duplicated: a second member meaning the same thing
+    # is a second place to forget when a matcher changes.
+    CALL_CONTACT = "call_contact"
+    READ_NOTIFICATION = "read_notification"
+    SUMMARIZE_NOTIFICATION = "summarize_notification"
+    REPLY_TO_MESSAGE = "reply_to_message"
+    SEARCH_CONTACT = "search_contact"
+    CHECK_CALL_STATUS = "check_call_status"
+    CHECK_MESSAGE_STATUS = "check_message_status"
+    REPEAT_LAST_ACTION = "repeat_last_action"
+    CANCEL_ACTION = "cancel_action"
+    RETRY_ACTION = "retry_action"
     UNKNOWN = "unknown"
 
 
@@ -274,6 +289,13 @@ class IntentClassifier:
         match = (
             self._match_bare_url(normalized)
             or self._match_keyword_phrases(normalized)
+            # Phone intents are tested before PLAY and SEND_MESSAGE because
+            # they share vocabulary with both: "लगा दो" is the play verb and
+            # also the call verb, and "reply to him saying X" is shaped like a
+            # message. They are tested *after* the keyword phrases so the
+            # existing READ_SCREEN / TASK_STATUS / CONTINUE_TASK behaviour is
+            # unchanged - "what's the status" stays a task question.
+            or self._match_phone(normalized, raw)
             or self._match_play(normalized)
             or self._match_send_message(normalized)
             or self._match_run_workflow(normalized)
@@ -295,6 +317,17 @@ class IntentClassifier:
         return IntentMatch(intent, confidence, slots, raw)
 
     # ---- individual matchers ------------------------------------------------
+
+    @staticmethod
+    def _match_phone(
+        text: str, raw: str
+    ) -> Optional[Tuple[Intent, float, Dict[str, str]]]:
+        """Delegate to `phone_intents`, which owns the patterns."""
+        found = phone_match(text, raw)
+        if found is None:
+            return None
+        name, confidence, slots = found
+        return Intent(name), confidence, slots
 
     @staticmethod
     def _match_bare_url(text: str) -> Optional[Tuple[Intent, float, Dict[str, str]]]:

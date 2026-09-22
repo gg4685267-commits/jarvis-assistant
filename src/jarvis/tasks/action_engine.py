@@ -30,7 +30,7 @@ from .engine import TaskEngine
 from ..habits import HabitLearner
 from ..workflows import WorkflowRecorder, WorkflowStore
 from .store import TaskStore
-from .task import Step, Task
+from .task import Step, Task, TaskStatus
 from ..control.channels import build_controller
 from ..fastpath.intents import Intent
 from ..fastpath.latency import LatencyTracker
@@ -38,6 +38,8 @@ from ..fastpath.router import FastPathRouter, Tier
 from ..graph.contacts import load_contacts
 from ..graph.people import PersonRegistry
 from ..reflex.engine import ReflexEngine
+from ..interaction.graph import InteractionGraph
+from ..interaction.resolver import ContextualResolver
 from ..reflex.vector import ReflexState
 from ..taste.context import PreferenceContext
 from ..ui.hub import Phase, TelemetryHub, get_hub
@@ -64,6 +66,8 @@ class ActionEngine:
         enable_memory: bool = True,
         people: Optional[PersonRegistry] = None,
         telemetry: Optional[TelemetryHub] = None,
+        phone=None,
+        enable_phone: bool = True,
     ):
         root = Path(project_root or Path.cwd())
         self.root = root
@@ -84,6 +88,7 @@ class ActionEngine:
         )
 
         self.policy = PermissionPolicy.from_profile(profile)
+        self._apply_configured_automation(root)
         self.audit = AuditLog(root / "logs" / "audit.log")
         self.estop = EmergencyStop()
 
@@ -128,7 +133,38 @@ class ActionEngine:
         # router keeps its old behaviour and lets the planner try.
         self.people = load_contacts(root) if people is None else people
         self.latency = LatencyTracker()
-        self.fastpath = FastPathRouter(people=self.people or None)
+
+        # The Recent Interaction Graph, and the resolver that reads it. Built
+        # before the router because the router takes the resolver: without one
+        # "call him" has nothing to resolve against and routes to CLARIFY.
+        #
+        # Persisted, so a restart does not forget who was just messaged - the
+        # single fact the whole contextual-call feature turns on.
+        self.interactions = InteractionGraph(
+            db_path=str(root / "data" / "interactions.db"),
+            memory=self.memory,
+        )
+        self.resolver = ContextualResolver(
+            self.interactions, people=self.people or None
+        )
+
+        auto_send = bool(
+            "send_message" in getattr(self.policy, "trusted_automation", frozenset())
+        )
+        self.fastpath = FastPathRouter(
+            people=self.people or None,
+            resolver=self.resolver,
+            auto_send_messages=auto_send,
+        )
+
+        # The phone leg. Absent by default on a machine with no adb - and
+        # `build_phone_tools` returns nothing in that case, so the planner is
+        # never offered a tool that cannot run.
+        self.phone = phone
+        self.call_lane = None
+        self.notifications = None
+        if enable_phone:
+            self._build_phone_leg(root)
 
         # The reflex arc observes every request and predicts nothing until it
         # has been trained. Wiring it now is what starts collecting the real
@@ -172,6 +208,142 @@ class ActionEngine:
         )
 
         self._planner = None
+
+    def _apply_configured_automation(self, root: Path) -> None:
+        """Let `config/settings.yaml` supply `security.trusted_automation`.
+
+        The calibrated profile and `settings.yaml` are two separate stores and
+        `PermissionPolicy.from_profile` reads only the first. Without this the
+        setting would sit in the file looking effective and change nothing -
+        the worst kind of security configuration, because it reads as applied.
+
+        The profile wins when it has an answer: it is per-operator calibration,
+        and a file checked into a repository must not quietly override what a
+        person said during setup. `settings.yaml` is the fallback.
+
+        A hard-denied capability listed here is dropped with a warning, exactly
+        as `from_profile` does - configuration cannot unlock the one list that
+        nothing may unlock.
+        """
+        if self.policy.trusted_automation:
+            return  # the profile already spoke
+
+        try:
+            from ..config import Config
+            from ..permissions.policy import HARD_DENIED_CATEGORIES
+
+            config = Config(
+                env_file=str(root / ".env"),
+                config_file=str(root / "config" / "settings.yaml"),
+            )
+            configured = config.get("security.trusted_automation", []) or []
+        except Exception as e:
+            logger.debug(f"trusted automation not read from settings: {e}")
+            return
+
+        if isinstance(configured, str):
+            configured = [configured]
+        named = {str(c).strip() for c in configured if str(c).strip()}
+        if not named:
+            return
+
+        for refused in named & HARD_DENIED_CATEGORIES:
+            logger.warning(
+                f"{refused!r} is hard-denied and cannot be granted trusted "
+                "automation; ignoring that entry"
+            )
+
+        allowed = frozenset(named) - HARD_DENIED_CATEGORIES
+        if allowed:
+            self.policy.trusted_automation = allowed
+            logger.info(
+                "trusted automation enabled for: " + ", ".join(sorted(allowed))
+            )
+
+    def _build_phone_leg(self, root: Path) -> None:
+        """Attach the phone bridge, notification pipeline and call fast lane.
+
+        Every failure here is survivable and none of them may stop startup:
+        the assistant without a phone is a smaller assistant, the assistant
+        that refuses to boot because adb is missing is a broken one. Same
+        reasoning as `load_contacts` being total.
+        """
+        try:
+            from ..notifications.pipeline import NotificationPipeline
+            from ..phone.bridge import PhoneBridge
+            from ..phone.calls import CallFastLane, CallProfile
+            from ..tools.phone import build_phone_tools
+        except Exception as e:  # pragma: no cover - import guard
+            logger.debug(f"phone leg unavailable: {e}")
+            return
+
+        try:
+            self.notifications = NotificationPipeline(people=self.people or None)
+            if self.phone is None:
+                self.phone = PhoneBridge(
+                    graph=self.interactions,
+                    bus=self.bus,
+                    audit=self.audit,
+                    latency=self.latency,
+                    notifications=self.notifications,
+                )
+            else:
+                # An injected bridge (the tests) still gets the live graph and
+                # pipeline, or its events would land nowhere.
+                if self.phone.graph is None:
+                    self.phone.graph = self.interactions
+                if self.phone.notifications is None:
+                    self.phone.notifications = self.notifications
+
+            self.call_lane = CallFastLane(
+                self.phone,
+                resolver=self.resolver,
+                people=self.people or None,
+                graph=self.interactions,
+                latency=self.latency,
+                profile=self._call_profile(),
+            )
+
+            if not self.phone.adb.available:
+                # No adb on this machine. The bridge and lane still exist and
+                # are inspectable, but the tools are NOT registered - see
+                # `tools/base.py` on why a tool whose dependency is absent is
+                # worse than a missing one.
+                logger.info("adb not installed; phone tools not registered")
+                return
+
+            tools = build_phone_tools(
+                self.phone,
+                lane=self.call_lane,
+                pipeline=self.notifications,
+                confirm_calls="place_call" not in self.policy.trusted_automation,
+                # Already checked above, against this bridge's own client
+                # rather than the host PATH - which is what lets a test drive
+                # an injected fake device through the real registration path.
+                require_adb=False,
+            )
+            for tool in tools:
+                self.registry.register(tool)
+            if tools:
+                logger.info(f"registered {len(tools)} phone tool(s)")
+        except Exception as e:
+            logger.warning(f"phone leg not attached: {e}")
+            self.call_lane = None
+
+    def _call_profile(self):
+        """§28C's speaker/mute behaviour, from the profile rather than guessed."""
+        from ..phone.calls import CallProfile
+
+        def pref(key: str, default: bool) -> bool:
+            if self.profile is None:
+                return default
+            value = self.profile.get("phone", key, None)
+            return default if value is None else bool(value)
+
+        return CallProfile(
+            speaker=pref("speaker_on_call", True),
+            mute=pref("mute_on_call", True),
+        )
 
     def _build_router(self, bus):
         """Provider-independent router, built from config when available."""
@@ -253,6 +425,14 @@ class ActionEngine:
                 self.reflex.confirm(route.intent, reflex_state)
             except Exception as e:
                 logger.debug(f"reflex confirmation skipped: {e}")
+
+        # CLARIFY carries a written question and needs no model. Before this,
+        # the tier was produced by the router and consumed by nothing: the
+        # question was discarded and the request fell through to the planner,
+        # which on a machine with no model simply failed. §28A depends on
+        # "Rahul or Aman?" actually reaching the user, so it is handled here.
+        if route.tier is Tier.CLARIFY and route.question:
+            return await self._execute_clarify(task, route, started)
 
         if (
             route.tier is Tier.DIRECT
@@ -369,11 +549,105 @@ class ActionEngine:
         elapsed = (time.perf_counter() - started) * 1000
         self.latency.record("fast_path", elapsed)
         self.latency.record("time_to_verified_result", elapsed)
+        self.record_interaction(result, route)
         self._observe_taste(result)
         self.context_engine.add_turn(
             "jarvis", f"{result.status.value}: {result.intent or task.request}"
         )
         return result
+
+    async def _execute_clarify(self, task: Task, route, started: float) -> Task:
+        """Put the router's one short question to the user. No model call."""
+        task.intent = route.reason
+        task.ask(route.question)
+        elapsed = (time.perf_counter() - started) * 1000
+        self.latency.record("clarify", elapsed)
+        self.context_engine.add_turn("user", task.request)
+        self.context_engine.add_turn("jarvis", route.question)
+        self.audit.record(
+            event="clarify",
+            task_id=task.id,
+            detail=f"{route.intent.value}: {route.question} ({route.reason})",
+        )
+        self._telemetry(
+            Phase.REASON,
+            intent=route.intent.value,
+            tier=route.tier.value,
+            detail=route.question,
+        )
+        await self._emit(
+            EventType.CONFIRMATION_REQUIRED,
+            {
+                "request": task.request,
+                "question": route.question,
+                "intent": route.intent.value,
+                "reason": route.reason,
+                "recipient": route.recipient,
+            },
+            task.id,
+        )
+        self.task_store.save(task, self.engine.context)
+        return task
+
+    def record_interaction(self, task: Task, route=None) -> None:
+        """Note what JARVIS just did, so the next sentence can refer to it.
+
+        §16's "call him" after "who messaged me?" needs the assistant's own
+        actions in the graph, not only the phone's observations. Without this,
+        JARVIS sending a message would leave `last_message_sent` untouched and
+        "call the person I just messaged" would reach for the phone's copy or
+        for nothing at all.
+        """
+        try:
+            from ..interaction.events import (
+                Direction,
+                EventKind,
+                InteractionEvent,
+                Source,
+                summarize,
+            )
+
+            recipient = getattr(route, "recipient", None) if route else None
+            intent = getattr(route, "intent", None)
+            failed = task.status in (
+                TaskStatus.FAILED, TaskStatus.TIMEOUT, TaskStatus.BLOCKED
+            )
+
+            if recipient and intent is not None and intent.value == "send_message"                     and not failed:
+                body = (route.tool_args or {}).get("message") or ""
+                summary, redacted = summarize(body)
+                self.interactions.record(
+                    InteractionEvent(
+                        kind=EventKind.MESSAGE_SENT,
+                        source=Source.JARVIS,
+                        entity=recipient,
+                        direction=Direction.OUTGOING,
+                        application="whatsapp",
+                        confidence=1.0,
+                        content_summary=summary,
+                        redacted=redacted,
+                    )
+                )
+                self.resolver.set_focus(recipient)
+                return
+
+            self.interactions.record(
+                InteractionEvent(
+                    kind=EventKind.ACTION_FAILED if failed else EventKind.ACTION_PERFORMED,
+                    source=Source.JARVIS,
+                    entity=recipient,
+                    application=(route.tool_name if route else None),
+                    direction=Direction.NEUTRAL,
+                    confidence=1.0,
+                    content_summary=task.intent or task.request[:60],
+                    redacted=False,
+                    meta={"task_id": task.id, "status": task.status.value},
+                )
+            )
+            if recipient:
+                self.resolver.set_focus(recipient)
+        except Exception as e:
+            logger.debug(f"interaction not recorded: {e}")
 
     def _workflow_names(self) -> List[str]:
         try:

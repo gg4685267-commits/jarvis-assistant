@@ -46,6 +46,29 @@ permissions:
   require_confirmation_for_high_risk: true
   audit_log_path: ./logs/audit.log
 
+# Capabilities allowed to run unattended (§24: "unless explicitly configured
+# for trusted automation"). EMPTY IS THE DEFAULT and the safe posture.
+#
+# Set 2026-09-20 at Gautam's explicit instruction, after the trade-off was
+# put to him: `place_call` and `send_message` execute without confirmation
+# once the recipient resolves at >= 0.90 confidence.
+#
+# What this does NOT change:
+#   - `send_message` stays in ALWAYS_CONFIRM_CATEGORIES and stays RiskLevel.HIGH.
+#     The setting removes the asking, not the classification.
+#   - Messages are still addressed by JID, never typed into whichever chat is
+#     focused. That was the actual mechanism of the 2026-09-11 misfire and it
+#     is untouched.
+#   - `financial_transaction` is hard-denied and CANNOT be listed here; it is
+#     dropped with a warning if anyone tries.
+#
+# To revert to the gated posture, empty this list.
+security:
+  permission_level: standard
+  trusted_automation:
+    - place_call
+    - send_message
+
 # Logging
 logging:
   level: INFO
@@ -62,3 +85,29 @@ agents:
     enabled: false
   research:
     enabled: false
+
+# Phone bridge (added 2026-09-20)
+#
+# The phone leg needs adb on PATH (or ADB_PATH set) and USB debugging enabled.
+# With no adb installed, none of this applies: the phone tools are not
+# registered at all, so the planner is never offered something that cannot run.
+phone:
+  # §28C. Both default on because that is the experience asked for in the
+  # brief. Neither is ever *claimed* without a verified readback from the
+  # device - on a phone that does not report audio routing over adb, JARVIS
+  # says so rather than pretending.
+  speaker_on_call: true
+  mute_on_call: true
+  # How long to wait for telephony to leave IDLE before calling the dial
+  # failed, and for someone to answer before stopping at "ringing".
+  dial_timeout_seconds: 6
+  answer_timeout_seconds: 45
+
+# Notification behaviour (§14): all | smart | important_only | urgent_only | off
+notifications:
+  mode: smart
+  # Never store message bodies by default (§25). Turning this on writes short
+  # previews into data/interactions.db; one-time codes and card numbers are
+  # withheld even then.
+  allow_previews: false
+  important_contacts: []

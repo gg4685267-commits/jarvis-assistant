@@ -976,6 +976,201 @@ song does not start instantly, and no architecture on this machine changes that.
 multi-clause utterance still escalates rather than emitting a step array. That
 is the next real gap.
 
+## Phone cycle (2026-09-20) - the phone leg, built and wired
+
+Full suite verified **2000 passed, 28 deselected, 101s** (1653 baseline + 347).
+Accounting, so the number is checkable rather than asserted: 26 new rows in
+`test_fastpath.py::PHRASINGS` (parametrised) + 27 `test_interaction_graph` +
+63 `test_entity_resolution` + 25 `test_phone_protocol` + 63 `test_phone_bridge`
++ 28 `test_call_fast_lane` + 59 `test_phone_notifications` + 11 `test_phone_demo`
++ 9 `test_phone_latency` + 26 `test_phone_engine` + 8 `test_phone_cli`
++ 2 `test_voice_commands` = 347.
+
+### What the audit found before anything was written
+
+`devices/__init__.py` said it plainly and was right: *"There is no transport,
+no phone application, and no synchronisation loop."* The security posture
+(pairing, constant-time secrets, sync classes) existed; nothing else did.
+Zero Android code in the repository. `tools/whatsapp.py` is a PC-side
+WhatsApp-Web bridge and is still deliberately unregistered.
+
+Three environment facts, verified before design, that shaped every decision:
+
+1. **No Android toolchain on this machine.** No `adb`, no JDK, no Gradle, no
+   Android SDK. An APK cannot be built, signed, installed or verified here.
+2. **The WhatsApp bridge was never set up.** No `data/whatsapp/`, port 8080 dead.
+3. **No model.** LM Studio on 1234 is not responding. Unchanged blocker.
+
+(1) is why the transport is ADB rather than a custom Android agent: it needs
+nothing installed on the phone, so it is the only path that could be built
+*and tested* here. It was Gautam's explicit choice when the trade-off was put
+to him.
+
+### New packages
+
+- **`src/jarvis/interaction/`** - the Recent Interaction Graph (§2, §3, §17).
+  `events.py` gives every source one shape; `graph.py` keeps the recent ones
+  with O(1) slot access; `references.py` is the EN/HI/Hinglish reference
+  lexicon; `resolver.py` scores candidates and decides execute / confirm /
+  disambiguate / ask.
+- **`src/jarvis/phone/`** - `protocol` (the signed envelope and closed command
+  set), `adb` (transport + parsers), `audio` (speaker/mute, and a careful
+  account of what ADB cannot do), `bridge` (persistent connection, event pump,
+  diagnostics), `calls` (the §28 fast lane), `__main__` (the setup CLI).
+- **`src/jarvis/notifications/`** - `parser`, `dedup`, `classifier`, `pipeline`.
+- **`src/jarvis/speech/status.py`** - §15's vocabulary. There was no "Boss"
+  anywhere in `src/` before this.
+- **`src/jarvis/tools/phone.py`** - four tools, so calls go through the same
+  registry, permission gate, audit log and verifier as everything else.
+
+### Measured on this machine (fake device, 300 iterations)
+
+| span | p50 | p99 |
+|---|---|---|
+| context lookup (slot read) | **0.0004 ms** | 0.0008 ms |
+| entity resolution | **0.056 ms** | 0.144 ms |
+| intent classification | 0.063 ms | 0.192 ms |
+| full route (intent+context+entity) | **0.143 ms** | 0.338 ms |
+| serialise + HMAC sign | 0.007 ms | 0.013 ms |
+| total decision path | **0.28 ms** | 0.75 ms |
+
+Re-run with `PYTHONPATH=src python -m pytest tests/test_phone_latency.py -q -s`.
+
+**What those numbers are not.** They are JARVIS's own share of the work against
+a device that answers instantly. They exclude speech recognition, the USB round
+trip (tens of ms per adb command on real hardware), Android's scheduler, the
+carrier, and the person answering. On a real phone the excluded terms dominate,
+and this machine cannot measure them because it has no adb and no device.
+§28E's "few milliseconds" is honoured for the decision path and is not claimed
+for anything else.
+
+### Three real bugs the tests found, not the reading
+
+1. **The credential filter only caught numeric secrets.** `password: hunter2`
+   was written to a durable local store as a preview. `_NEVER_PREVIEW` now
+   treats whatever follows the label as the secret.
+2. **The replay window could be flooded into forgetting a live nonce.** It
+   dropped the oldest half at the cap; with every nonce sharing a timestamp
+   that included the one being protected, so a flood made a captured envelope
+   replayable. It now **refuses** at saturation rather than evicting. Refusing
+   is the safe failure; evicting hands the attacker exactly what they came for.
+3. **`ensure_connected` trusted its cache forever.** A phone unplugged
+   mid-session stayed "connected" until some later command failed, so the
+   operator's first signal was a call failure rather than "the phone isn't
+   connected". Now a 2 s TTL: O(1) on the hot path, truth within seconds.
+
+A fourth was found by reading: the health check tested `"NotificationRecord" in
+output`, which passed on an empty dump only because `"NotificationRecords: 0"`
+contains it as a substring. Passing by accident is not passing.
+
+### Two gaps in existing code, closed
+
+- **`Tier.CLARIFY` was produced by the router and consumed by nothing.** The
+  question was written, costed no model call, and was discarded - the request
+  fell through to a planner that on this machine has no model, so the operator
+  got a failure instead of a question. `ActionEngine._execute_clarify` handles
+  it now. §28A depends on "Rahul or Aman?" actually being asked.
+- **`security.trusted_automation` in `settings.yaml` would have been inert.**
+  `PermissionPolicy.from_profile` reads the calibrated profile; `settings.yaml`
+  is a different store. A security setting that reads as applied and changes
+  nothing is worse than no setting, so `ActionEngine._apply_configured_automation`
+  overlays it (profile wins where it has an answer).
+
+### The autonomy reversal - stated plainly
+
+**§28A/§28F ask for zero-confirmation execution. Gautam was asked whether that
+extended to messages as well as calls, with the 2026-09-11 misfire named as the
+reason to hesitate, and chose "calls and messages both auto-execute".** That is
+recorded here because it reverses a rule this project paid for.
+
+What changed: `config/settings.yaml` now lists `place_call` and `send_message`
+under `security.trusted_automation`, and §24's own wording allows it -
+*"unless explicitly configured for trusted automation"*.
+
+What did **not** change, deliberately:
+
+- `send_message` is still in `ALWAYS_CONFIRM_CATEGORIES` and still
+  `RiskLevel.HIGH`. The setting removes the asking, not the classification. A
+  test pins that it stays on the list, because if it ever leaves, every default
+  install loses the protection - not just the one operator who opted in.
+- Auto-send routes to `whatsapp_send`, which **addresses a JID**, never
+  `app_draft`, which types into whichever chat is focused. The focused-chat
+  mechanism *was* the 2026-09-11 bug and it is untouched.
+- `financial_transaction` remains hard-denied and cannot be listed. Configuration
+  is dropped with a warning if it tries. A test pins that too.
+- Nothing is trusted by default. An empty list restores the gated posture.
+
+### Honest limits - do not claim these as verified
+
+- **No real phone has ever been connected to this.** Every test runs against
+  `tests/fake_phone.py`, which speaks real `dumpsys` formats but is a double.
+  Real dial latency, real call-state reporting on Gautam's actual handset, real
+  notification formats from his Android build: all unmeasured.
+- **Speakerphone and mic mute probably will not work over ADB on most devices.**
+  There is no supported `adb` equivalent of `setSpeakerphoneOn`. `audio.py`
+  tries `cmd audio` (absent on most builds), then in-call UI automation
+  (vendor-specific and fragile), and **always verifies by reading state back**.
+  When it cannot verify, it says so - `CallOutcome.CONNECTED_UNCONFIGURED` and
+  "Boss, Rahul is connected, but I couldn't mute the microphone." This is the
+  expected common case, not an edge case.
+- **`service call audio <n>` is deliberately not implemented.** The transaction
+  number differs per Android version and a wrong one can wedge the audio
+  server. Not a trade worth one saved tap.
+- **`CallOutcome.UNVERIFIED` is a real outcome, not a bug.** A device whose
+  telephony state adb cannot read gets "I sent the call, but this phone won't
+  report its call state, so I can't confirm it actually started."
+- **Outgoing WhatsApp messages sent by hand on the phone are not observed.**
+  ADB sees the *notification shade*, which carries incoming messages. The
+  demo's `LAST_MESSAGED_CONTACT` is fed by JARVIS's own sends, by the incoming
+  side of a conversation, and by `note_outgoing_message`. A custom Android
+  agent with an AccessibilityService would close this; ADB alone cannot.
+- **HMAC authenticates, it does not encrypt.** `Envelope.confidential` is
+  False and nothing sets it. Confidentiality arrives with the WebSocket
+  transport and TLS.
+
+### Setting it up
+
+```powershell
+.\scripts\setup_phone_bridge.ps1            # downloads platform-tools, explains the grant
+$env:PYTHONPATH="src"; python -m jarvis.phone --describe
+$env:PYTHONPATH="src"; python -m jarvis.phone --watch 30
+$env:PYTHONPATH="src"; python -m jarvis.phone --call +91XXXXXXXXXX   # your own second number
+```
+
+Then put real numbers in `config/contacts.json` - a contact with no `phone` is
+one JARVIS can name and will refuse to dial, which is the honest failure.
+
+### The three execution modes
+
+Recorded in agent memory as `jarvis-execution-modes`: `ULTRA_LOW_LATENCY`
+(deterministic, no model, sub-ms), `LOW_REASONING` (small model, bounded
+budget, ambiguity only), `ULTRA_LATENCY_REASONING` (full model, no latency
+cap). Every new capability declares which one it is.
+
+### Still not wired after this cycle
+
+`src/jarvis/scheduler/` (`PriorityScheduler`, P0-P4) is **still reached by
+nothing in `src/`** - the same "built, tested, called by no one" state the
+contact book and the reflex arc were in before the wiring cycle. A grep for
+`PriorityScheduler(` finds only `tests/`. §22 is therefore honoured *within*
+the phone leg, by a different mechanism: `PhoneBridge.priority()` makes the
+event pump stand down while a call is in flight, because both share one
+`PersistentShell` lock and a `dumpsys notification` sweep would otherwise sit
+in front of the telephony read that decides what to tell the user. Wiring the
+scheduler into `ActionEngine.execute` proper is its own cycle and was not
+attempted here.
+
+### Next, in order
+
+1. **Attach a real phone.** Everything above is software-verified and
+   hardware-unverified, and the gap will not close by writing more code.
+   `python -m jarvis.phone --describe` is the first command.
+2. **Then measure the real numbers** - adb round trip, dial-to-ring, whether
+   this handset reports `mSpeakerphoneOn` at all.
+3. **Only then** consider the Android agent (`NotificationListenerService` +
+   `AccessibilityService` + WebSocket), and only for what ADB provably cannot
+   do: observing outgoing messages, and reliable audio routing.
+
 ## Uncommitted work in flight (as of 2026-09-10)
 
 22 files total — the 14 below, plus `NEXT.md` and the 7 new test files listed above.

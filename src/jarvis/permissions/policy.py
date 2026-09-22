@@ -82,20 +82,65 @@ class PolicyDecision:
 class PermissionPolicy:
     """Decides whether an action runs, asks, or is refused outright."""
 
-    def __init__(self, level: PermissionLevel = PermissionLevel.STANDARD):
+    def __init__(
+        self,
+        level: PermissionLevel = PermissionLevel.STANDARD,
+        trusted_automation: Optional[frozenset] = None,
+    ):
+        #: Capabilities the operator has *explicitly* configured to run
+        #: unattended. §24 of the phone brief allows exactly this - "high-risk
+        #: operations should require additional confirmation unless explicitly
+        #: configured for trusted automation" - and this is that configuration,
+        #: rather than a quiet weakening of the always-confirm list.
+        #:
+        #: Two properties make it safe to have at all:
+        #:
+        #: 1. It can lift `ALWAYS_CONFIRM_CATEGORIES` but **never**
+        #:    `HARD_DENIED_CATEGORIES`. The financial hard-deny is evaluated
+        #:    first and this is checked after it, so no configuration reaches
+        #:    past it. A test pins that.
+        #: 2. It is empty by default. Nothing becomes automatic because a
+        #:    module was imported; a person has to name the capability.
+        #:
+        #: Set on 2026-09-20 to {"place_call", "send_message"} at Gautam's
+        #: explicit instruction, reversing the post-2026-09-11 message posture.
+        #: That reversal is deliberate, was raised as a concern first, and is
+        #: recorded in NEXT.md.
+        self.trusted_automation = frozenset(trusted_automation or ())
         self.level = level
 
     @classmethod
     def from_profile(cls, profile) -> "PermissionPolicy":
-        """Build from the calibrated profile, defaulting to standard."""
+        """Build from the calibrated profile, defaulting to standard.
+
+        `trusted_automation` is read from the profile too, and a capability
+        listed there that is hard-denied is dropped with a warning rather than
+        honoured - configuration must not be able to unlock the one list that
+        exists to be unlockable by nothing.
+        """
         raw = "standard"
+        trusted: tuple = ()
         if profile is not None:
             raw = str(profile.get("security", "permission_level", "standard"))
+            configured = profile.get("security", "trusted_automation", None) or ()
+            if isinstance(configured, str):
+                configured = [configured]
+            trusted = tuple(
+                str(c).strip() for c in configured if str(c).strip()
+            )
+
+        allowed = frozenset(trusted) - HARD_DENIED_CATEGORIES
+        for refused in frozenset(trusted) & HARD_DENIED_CATEGORIES:
+            logger.warning(
+                f"{refused!r} is hard-denied and cannot be granted trusted "
+                "automation; ignoring that entry"
+            )
+
         try:
-            return cls(PermissionLevel(raw.strip().lower()))
+            return cls(PermissionLevel(raw.strip().lower()), trusted_automation=allowed)
         except ValueError:
             logger.warning(f"Unknown permission level {raw!r}; using standard")
-            return cls(PermissionLevel.STANDARD)
+            return cls(PermissionLevel.STANDARD, trusted_automation=allowed)
 
     def evaluate(
         self,
@@ -110,6 +155,15 @@ class PermissionPolicy:
                 ApprovalRequirement.EXPLICIT,
                 f"'{capability}' is hard-denied and cannot be approved",
                 blocked=True,
+            )
+
+        # Deliberately after the hard-deny check and before everything else:
+        # a capability the operator has named runs unattended, and one they
+        # have not is governed by the rules below exactly as before.
+        if capability and capability in self.trusted_automation:
+            return PolicyDecision(
+                ApprovalRequirement.AUTOMATIC,
+                f"'{capability}' is configured for trusted automation",
             )
 
         if capability in ALWAYS_CONFIRM_CATEGORIES:

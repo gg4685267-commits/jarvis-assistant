@@ -38,6 +38,12 @@ class FailureKind(str, Enum):
     TIMEOUT = "timeout"              # took too long, may succeed again
     TRANSIENT = "transient"          # generic failure worth one more attempt
     UNVERIFIED = "unverified"        # claimed success, reality disagreed
+    # Added with the phone bridge. Both are deliberately NOT repairable:
+    # swapping in a different step cannot plug a phone in, and cannot make an
+    # Android build expose an API it does not have. The remedy is already in
+    # the error text, and retrying would only delay showing it to the user.
+    DEVICE_OFFLINE = "device_offline"  # the phone is not reachable
+    UNSUPPORTED = "unsupported"        # this device cannot do or report this
     UNKNOWN = "unknown"
 
     @property
@@ -58,6 +64,16 @@ _REPAIRABLE = frozenset(
 #: Error-text signatures, most specific first. Matching on the message is
 #: unavoidable here: tools surface OS errors as strings.
 _SIGNATURES: tuple[tuple[str, FailureKind], ...] = (
+    # Phone signatures come first: "the phone bridge is offline" also contains
+    # nothing that would match below, but "no phone is attached" would be read
+    # as NOT_FOUND and sent to `search_files`, which is absurd for a phone.
+    (r"phone bridge is offline|no phone is attached|adb is not installed|"
+     r"not accepted this computer's key|device not found|"
+     r"shell is not answering|phone is attached but",
+     FailureKind.DEVICE_OFFLINE),
+    (r"does not report|no supported way|cannot be verified and will not be "
+     r"claimed|has no implementation on this transport",
+     FailureKind.UNSUPPORTED),
     (r"denied|refused by policy|declined|not permitted", FailureKind.PERMISSION),
     (r"timed out|timeout", FailureKind.TIMEOUT),
     (r"no such file|does not exist|not found|cannot find|is not readable",
@@ -143,6 +159,24 @@ class RecoveryPlanner:
 
         if kind == FailureKind.PERMISSION:
             return Diagnosis(kind, detail or "you declined", retry_original=False)
+
+        if kind is FailureKind.DEVICE_OFFLINE:
+            # The detail already carries the exact remedy from
+            # `PhoneBridge._offline_detail`. Repeating the same command at a
+            # phone that is not there is the definition of a silent failure
+            # with extra steps.
+            return Diagnosis(
+                kind,
+                detail or "the phone is not reachable",
+                retry_original=False,
+            )
+
+        if kind is FailureKind.UNSUPPORTED:
+            return Diagnosis(
+                kind,
+                detail or "this device cannot do that",
+                retry_original=False,
+            )
 
         handler = getattr(self, f"_repair_{kind.value}", None)
         diagnosis = handler(step, result, detail) if handler else None

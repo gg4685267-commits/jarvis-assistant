@@ -94,6 +94,10 @@ class Person:
     source: str = "user_statement"
     last_interaction: Optional[datetime] = None
     interactions: int = 0
+    #: A dialable number, when one is known. Added for the phone bridge: a
+    #: contact JARVIS can name but cannot dial is only half a contact. Last in
+    #: the field order so positional construction anywhere else is unaffected.
+    phone: str = ""
 
     @property
     def node(self) -> Node:

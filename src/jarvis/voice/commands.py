@@ -161,6 +161,24 @@ class VoiceCommandRouter:
             return self._count(self._control_route(intent, spoken))
 
         decision = self.fastpath.route(spoken, known_workflows=known_workflows)
+
+        # A written question costs no model call and is the answer. Before
+        # this, CLARIFY fell through to the branch below and was sent to the
+        # planner - which on a machine with no model means the spoken request
+        # simply failed instead of asking "Rahul or Aman?". SPOKEN_REPLY is
+        # exactly the right shape: "answered here, spoken straight back".
+        if decision.tier is Tier.CLARIFY and decision.question:
+            return self._count(
+                VoiceRoute(
+                    RouteKind.SPOKEN_REPLY,
+                    text=spoken,
+                    reply=decision.question,
+                    reason=decision.reason,
+                    model_call_needed=False,
+                    fastpath_intent=decision.intent,
+                )
+            )
+
         if decision.tier is Tier.DIRECT and decision.tool_name:
             return self._count(
                 VoiceRoute(

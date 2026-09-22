@@ -1,13 +1,26 @@
 {
-  "_comment": "The contact book the identity layer resolves names against. Aliases are how you address someone out loud; the canonical name must match the chat exactly, because that is what gets verified before anything is typed. Nothing here can send a message on its own: send_message stays always-confirm, HIGH risk, and can never reach the DIRECT tier.",
+  "_comment": "The contact book the identity layer resolves names against. Aliases are how you address someone out loud; the canonical name must match the chat exactly, because that is what gets verified before anything is typed. Add \"phone\" in E.164 form (+countrycode...) to make a contact callable - without it JARVIS can say who you mean and will refuse to dial, which is the honest failure rather than a guess.",
   "contacts": [
     {
       "id": "mata-sri",
       "name": "Mata Sri",
-      "aliases": ["mummy", "mumy", "mataji", "mata shri", "mata sri", "maa", "mom", "mother"],
+      "aliases": [
+        "mummy",
+        "mumy",
+        "mataji",
+        "mata shri",
+        "mata sri",
+        "maa",
+        "mom",
+        "mother"
+      ],
       "relationship": "mother",
-      "channels": ["whatsapp"],
-      "source": "user_statement"
+      "channels": [
+        "whatsapp"
+      ],
+      "source": "user_statement",
+      "phone": ""
     }
-  ]
+  ],
+  "_autonomy_note": "As of 2026-09-20 config/settings.yaml lists place_call and send_message under security.trusted_automation, so a recipient resolved at >= 0.90 confidence is acted on without a confirmation prompt. Empty that list to restore the gated posture. Messages are still addressed by JID, never typed into the focused chat."
 }

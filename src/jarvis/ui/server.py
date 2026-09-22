@@ -56,6 +56,7 @@ def create_app(
     latency: Optional[LatencyTracker] = None,
     bus: Any = None,
     root: Optional[Path] = None,
+    engine: Any = None,
 ):
     """Build the FastAPI app. Imported lazily so the runtime never needs it.
 
@@ -74,6 +75,10 @@ def create_app(
     app.state.latency = latency
     app.state.bus = bus
     app.state.root = Path(root) if root is not None else Path.cwd()
+    #: The running `ActionEngine`, when the HUD is served from inside one.
+    #: Optional: the HUD must still start standalone, it simply has less to
+    #: show. Every panel below checks for it rather than assuming.
+    app.state.engine = engine
 
     @app.get("/health")
     async def health() -> JSONResponse:
@@ -91,6 +96,83 @@ def create_app(
     async def latency_summary() -> JSONResponse:
         """count/p50/p95/mean/max per span, straight from the tracker."""
         return JSONResponse({"spans": latency.summary()})
+
+    @app.get("/api/phone")
+    async def phone() -> JSONResponse:
+        """§26's phone panel: connection, permissions, context, last action.
+
+        Every field is read live from the bridge and the graph rather than
+        cached, because a HUD showing a stale "connected" is exactly as
+        misleading as an assistant claiming an unverified call.
+        """
+        if engine is None:
+            return JSONResponse(
+                {"available": False, "reason": "HUD is running without an engine"}
+            )
+
+        bridge = getattr(engine, "phone", None)
+        graph = getattr(engine, "interactions", None)
+        lane = getattr(engine, "call_lane", None)
+        resolver = getattr(engine, "resolver", None)
+        pipeline = getattr(engine, "notifications", None)
+
+        payload = {"available": True}
+
+        if bridge is None:
+            payload["bridge"] = {"state": "absent", "online": False}
+            payload["diagnostics"] = {
+                "reason": "no phone bridge on this machine (adb not installed)"
+            }
+        else:
+            payload["bridge"] = bridge.snapshot()
+            try:
+                report = await asyncio.to_thread(bridge.health)
+                payload["diagnostics"] = report.to_dict()
+                from ..speech.status import diagnostics_line
+
+                payload["spoken"] = diagnostics_line(report)
+            except Exception as e:  # pragma: no cover - device is optional
+                payload["diagnostics"] = {"error": str(e)}
+
+        if graph is not None:
+            payload["context"] = graph.snapshot()
+        if resolver is not None:
+            payload["focus"] = resolver.focus
+        if lane is not None:
+            payload["calls"] = lane.snapshot()
+        if pipeline is not None:
+            payload["notifications"] = pipeline.snapshot()
+
+        payload["latency"] = {
+            name: stats
+            for name, stats in latency.summary().items()
+            if name
+            in (
+                "intent_detection",
+                "entity_resolution",
+                "call_dispatch",
+                "bridge_dispatch",
+                "total_call_command",
+                "clarify",
+                "fast_path",
+            )
+        }
+        return JSONResponse(payload)
+
+    @app.get("/api/timeline")
+    async def timeline() -> JSONResponse:
+        """§26's execution timeline for the most recent call attempt."""
+        lane = getattr(engine, "call_lane", None) if engine is not None else None
+        if lane is None or not lane.attempts:
+            return JSONResponse({"available": False, "reason": "no call attempts yet"})
+        attempt = lane.attempts[-1]
+        return JSONResponse(
+            {
+                "available": True,
+                "lines": attempt.timeline(),
+                "attempt": attempt.to_dict(),
+            }
+        )
 
     @app.get("/api/vitals")
     async def vitals() -> JSONResponse:

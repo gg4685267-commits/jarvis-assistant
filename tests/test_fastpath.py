@@ -78,6 +78,45 @@ PHRASINGS = [
     ("keep going", Intent.CONTINUE_TASK),
     ("continue that", Intent.CONTINUE_TASK),
     ("resume", Intent.CONTINUE_TASK),
+    # ---- phone intents, added with the phone bridge ------------------------
+    # CALL_CONTACT - named, pronominal, and the two non-English forms of the
+    # same command. All four must reach one intent; which *person* they mean
+    # is the resolver's problem, not the classifier's.
+    ("call rahul", Intent.CALL_CONTACT),
+    ("call him", Intent.CALL_CONTACT),
+    ("give aman a call", Intent.CALL_CONTACT),
+    ("call the person I just messaged", Intent.CALL_CONTACT),
+    ("एक बंदे को call लगा दो", Intent.CALL_CONTACT),
+    ("jisko abhi msg kiya tha usko call kar", Intent.CALL_CONTACT),
+    # READ_NOTIFICATION
+    ("read my notifications", Intent.READ_NOTIFICATION),
+    ("what did he send", Intent.READ_NOTIFICATION),
+    ("read the last message", Intent.READ_NOTIFICATION),
+    # SUMMARIZE_NOTIFICATION
+    ("summarize my notifications", Intent.SUMMARIZE_NOTIFICATION),
+    ("what did i miss", Intent.SUMMARIZE_NOTIFICATION),
+    # REPLY_TO_MESSAGE
+    ("reply to him saying I am on my way", Intent.REPLY_TO_MESSAGE),
+    ("reply that the build is green", Intent.REPLY_TO_MESSAGE),
+    # SEARCH_CONTACT
+    ("whats rahuls number", Intent.SEARCH_CONTACT),
+    ("find aman in my contacts", Intent.SEARCH_CONTACT),
+    # CHECK_CALL_STATUS
+    ("is the call connected", Intent.CHECK_CALL_STATUS),
+    ("call status", Intent.CHECK_CALL_STATUS),
+    # CHECK_MESSAGE_STATUS
+    ("was my message delivered", Intent.CHECK_MESSAGE_STATUS),
+    ("did he read my message", Intent.CHECK_MESSAGE_STATUS),
+    # REPEAT_LAST_ACTION
+    ("do that again", Intent.REPEAT_LAST_ACTION),
+    ("repeat that", Intent.REPEAT_LAST_ACTION),
+    # RETRY_ACTION
+    ("try again", Intent.RETRY_ACTION),
+    ("retry", Intent.RETRY_ACTION),
+    # CANCEL_ACTION
+    ("cancel that", Intent.CANCEL_ACTION),
+    ("never mind", Intent.CANCEL_ACTION),
+    ("hang up", Intent.CANCEL_ACTION),
 ]
 
 

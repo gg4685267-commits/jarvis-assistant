@@ -67,6 +67,7 @@ def person_from_dict(record: Dict[str, Any]) -> Person:
         projects=_tuple_of_strings(record.get("projects")),
         channels=_tuple_of_strings(record.get("channels")),
         source=str(record.get("source") or "contacts.json"),
+        phone=str(record.get("phone") or record.get("number") or "").strip(),
     )
 
 

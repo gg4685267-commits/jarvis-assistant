@@ -153,3 +153,57 @@ def test_stats_count_what_was_avoided():
     assert stats["total"] == 4
     assert stats["model_calls_avoided"] == 3
     assert stats["routes"]["planner"] == 1
+
+
+# ---- CLARIFY reaches the speaker (added with the phone bridge) --------------
+
+def test_a_clarify_question_is_spoken_back_without_a_model():
+    """§28A's "Rahul or Aman?" has to actually be asked out loud.
+
+    Before this, CLARIFY fell through to the planner branch: the question was
+    written, cost nothing, and was discarded - so a spoken "call someone" with
+    two candidates failed silently on a machine with no model.
+    """
+    from jarvis.fastpath.router import FastPathRouter
+    from jarvis.graph.people import Person, PersonRegistry
+    from jarvis.interaction.graph import InteractionGraph
+    from jarvis.interaction.resolver import ContextualResolver
+
+    people = PersonRegistry()
+    people.register(Person(id="r", canonical_name="Rahul Sharma", aliases=("rahul",), phone="+911"))
+    people.register(Person(id="a", canonical_name="Aman Verma", aliases=("aman",), phone="+912"))
+    graph = InteractionGraph()
+    resolver = ContextualResolver(graph, people=people)
+    resolver.note_outgoing_message("Rahul Sharma")
+    resolver.note_outgoing_message("Aman Verma")
+
+    commands = VoiceCommandRouter(clock=CLOCK, fastpath=FastPathRouter(people=people, resolver=resolver))
+    route = commands.route("jarvis call someone")
+
+    assert route.kind is RouteKind.SPOKEN_REPLY
+    assert route.model_call_needed is False
+    assert route.instant is True
+    assert " or " in route.reply
+
+
+def test_a_resolved_contextual_call_takes_the_tool_shortcut():
+    from jarvis.fastpath.router import FastPathRouter
+    from jarvis.graph.people import Person, PersonRegistry
+    from jarvis.interaction.graph import InteractionGraph
+    from jarvis.interaction.resolver import ContextualResolver
+
+    people = PersonRegistry()
+    people.register(
+        Person(id="r", canonical_name="Rahul Sharma", aliases=("rahul",), phone="+919812345678")
+    )
+    graph = InteractionGraph()
+    resolver = ContextualResolver(graph, people=people)
+    resolver.note_outgoing_message("Rahul Sharma")
+
+    commands = VoiceCommandRouter(clock=CLOCK, fastpath=FastPathRouter(people=people, resolver=resolver))
+    route = commands.route("jarvis call the person I just messaged")
+
+    assert route.kind is RouteKind.TOOL
+    assert route.tool_name == "phone_call"
+    assert route.model_call_needed is False
+    assert route.tool_args["number"] == "+919812345678"

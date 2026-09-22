@@ -63,7 +63,32 @@ VERBS: Dict[str, str] = {
     # book
     "बुक करो": "book", "बुक कर दो": "book",
     "book karo": "book", "book kar do": "book",
+    # call - added with the phone bridge. "लगा दो" is deliberately NOT
+    # listed here: it already means "play" above, and which one it means
+    # depends on the rest of the sentence. See `_CALL_CONTEXT`.
+    "कॉल करो": "call", "कॉल कर": "call", "कॉल कर दो": "call",
+    "फोन करो": "call", "फोन कर": "call", "फोन कर दो": "call",
+    "call करो": "call", "call कर": "call", "call कर दो": "call",
+    "call karo": "call", "call kar do": "call", "call kar": "call",
+    "phone karo": "call", "phone kar do": "call", "phone kar": "call",
 }
+
+#: A sentence naming a call, in any of the three languages. When this matches,
+#: the verbs below mean "call" rather than "play".
+#:
+#: This exists because "लगा दो" is genuinely ambiguous and the verb table is
+#: context-free. "गाना लगा दो" is play; "एक बंदे को call लगा दो" is
+#: §28A's headline command, and routing it to PLAY would search YouTube for
+#: "एक बंदे को call". One word of context settles it, so one word of context
+#: is what this reads.
+_CALL_CONTEXT = re.compile(
+    r"(?<!\w)(?:call|कॉल|फोन|phone|dial|डायल)(?!\w)", re.IGNORECASE
+)
+
+#: Verbs that mean "play" alone and "call" in a call sentence.
+_CALL_SENSE = frozenset(
+    {"लगा दो", "लगाओ", "laga do", "lagao", "laga", "लगा"}
+)
 
 #: Particles, possessives and fillers that carry no target. Dropped so the
 #: slot the English pattern captures is the thing itself, not "मेरा thing".
@@ -88,6 +113,10 @@ def looks_hindi(text: str) -> bool:
     lowered = str(text or "").lower()
     if DEVANAGARI.search(lowered):
         return True
+    if _CALL_CONTEXT.search(lowered) and any(
+        v in lowered for v in _CALL_SENSE if v.isascii()
+    ):
+        return True
     return any(
         verb in lowered
         for verb in VERBS
@@ -98,9 +127,20 @@ def looks_hindi(text: str) -> bool:
 def _find_verb(text: str) -> Optional[Tuple[str, str]]:
     """The command verb and its English equivalent, longest match first."""
     lowered = text.lower()
+    calling = bool(_CALL_CONTEXT.search(lowered))
     for phrase in sorted(VERBS, key=len, reverse=True):
         if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", lowered):
-            return phrase, VERBS[phrase]
+            english = VERBS[phrase]
+            if calling and phrase in _CALL_SENSE:
+                return phrase, "call"
+            return phrase, english
+    # "लगा" on its own is not in VERBS (too short to be safe as a general
+    # verb - it appears inside ordinary words), but in a call sentence it is
+    # unambiguous: "usko phone laga".
+    if calling:
+        for phrase in sorted(_CALL_SENSE, key=len, reverse=True):
+            if re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", lowered):
+                return phrase, "call"
     return None
 
 
@@ -133,6 +173,15 @@ def to_english(text: str) -> str:
         rf"(?<!\w){re.escape(phrase)}(?!\w)", " ", raw, flags=re.IGNORECASE
     )
     target = _strip_particles(without)
+
+    # "call लगा दो" carries the call word twice - once as the noun, once in
+    # the verb phrase. Leaving the noun in the target makes the recipient slot
+    # "बंदे call" instead of "बंदे". Dropped only for `call`, because for
+    # every other verb the same word could legitimately be the target
+    # ("open phone").
+    if english == "call":
+        target = _CALL_CONTEXT.sub(" ", target)
+
     target = _WHITESPACE.sub(" ", target).strip()
 
     if not target:

@@ -134,4 +134,8 @@ def test_the_verb_table_has_no_duplicate_english_collisions():
     """Every listed spelling maps to a verb the English table could use."""
     assert set(VERBS.values()) <= {
         "open", "play", "send", "find", "close", "research", "summarize", "book",
+        # "call" joined the table with the phone bridge. "लगा दो" maps to
+        # *both* play and call depending on the sentence, which is why the
+        # table alone cannot decide it - see `_CALL_CONTEXT` in hinglish.py.
+        "call",
     }
