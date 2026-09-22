@@ -13,7 +13,8 @@ logs/
 node_modules/
 src/jarvis/ui/app/dist/
 
-# Self-audit: score history is worth keeping, snapshots are not. The backups
-# are copies of the already-ignored data/ and logs/ trees, and committing
-# growing binary .db files would bloat the repo for no recovery benefit.
-.selfaudit/backups/
+# Self-audit output. All of it is generated telemetry, like data/ and logs/:
+# the backups are copies of already-ignored trees, and history.jsonl is
+# appended on every run - which meant the scorer permanently dirtied the very
+# working tree it was checking, so C21 could never pass no matter what.
+.selfaudit/
