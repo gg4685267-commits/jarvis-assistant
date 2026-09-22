@@ -12,3 +12,8 @@ logs/
 # HUD frontend build artefacts and dependencies
 node_modules/
 src/jarvis/ui/app/dist/
+
+# Self-audit: score history is worth keeping, snapshots are not. The backups
+# are copies of the already-ignored data/ and logs/ trees, and committing
+# growing binary .db files would bloat the repo for no recovery benefit.
+.selfaudit/backups/

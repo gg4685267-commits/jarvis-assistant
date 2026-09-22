@@ -1,0 +1,3 @@
+{"id": "r001", "query": "what was I working on yesterday", "expect_types": ["task"], "why": "timeline recall, not semantic similarity"}
+{"id": "r002", "query": "how do I export from the accounting app", "expect_types": ["procedural", "workflow"], "why": "must prefer a learned procedure over a generic memory"}
+{"id": "r003", "query": "what went wrong with the last upload", "expect_types": ["step_failure"], "why": "failure recall is a distinct entry type and must be reachable"}

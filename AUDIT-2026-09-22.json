@@ -1,0 +1,2603 @@
+{
+  "audit_metadata": {
+    "schema_version": "1.0.0",
+    "audit_mode": "strict_evidence_based",
+    "target": "C:\\screate\\jarvis-assistant",
+    "target_state": "working tree at commit 3b77c52 + 18 modified / 26 untracked paths (39 untracked .py files, 13374 LOC never committed)",
+    "audit_date": "2026-09-22",
+    "evidence_basis": [
+      "full test suite executed: 2069 passed, 28 deselected, 70.75s, exit 0",
+      "188 source modules / 43267 LOC; 91 test modules / 25161 LOC",
+      "live runtime probe: tests/env_check.py -> NOT READY",
+      "tool catalog enumerated at runtime: 38 tools / 7 categories",
+      "7 populated SQLite databases; logs/audit.log with real execution records",
+      "direct source reading of 40+ modules"
+    ]
+  },
+  "machine_readable_summary": {
+    "audit_status": "COMPLETE",
+    "overall_score": 51,
+    "total_implemented_features": 95,
+    "total_partial_features": 26,
+    "total_scaffolded_features": 3,
+    "total_blocked_features": 5,
+    "total_failed_features": 0,
+    "total_missing_features": 40,
+    "total_logical_components": 50,
+    "total_elements": 314,
+    "levels_completed": 10,
+    "highest_risk_level": 9,
+    "lowest_scoring_level": 9
+  },
+  "global_totals": {
+    "TOTAL_IMPLEMENTED_FEATURES": 95,
+    "TOTAL_PARTIAL_FEATURES": 26,
+    "TOTAL_SCAFFOLDED_FEATURES": 3,
+    "TOTAL_BLOCKED_FEATURES": 5,
+    "TOTAL_FAILED_FEATURES": 0,
+    "TOTAL_MISSING_FEATURES": 40,
+    "TOTAL_LOGICAL_COMPONENTS": 50,
+    "TOTAL_ELEMENTS": 314,
+    "TOTAL_DECLARED_FEATURE_SET": 169,
+    "TOTAL_IMPLEMENTED_PERCENTAGE": 56.2,
+    "OVERALL_SCORE": 51,
+    "scoring_note": "Not a blind average. Level 9 (22/100) is catastrophically weak and gates every other level from reaching users; a -5 systemic penalty was applied to the weighted mean of 56.3."
+  },
+  "element_accounting": {
+    "method": "Each element counted exactly once, partitioned by owning subsystem.",
+    "breakdown": {
+      "source_modules": 188,
+      "test_modules": 91,
+      "frontend_source_files": 10,
+      "electron_shell_files": 2,
+      "populated_databases": 7,
+      "config_artifacts": 4,
+      "build_packaging_artifacts": 4,
+      "operational_scripts": 3,
+      "log_artifacts": 2,
+      "documentation_artifacts": 3
+    },
+    "sum": 314
+  },
+  "levels": [
+    {
+      "level_number": 1,
+      "level_name": "FOUNDATION",
+      "current_state": "PARTIALLY_IMPLEMENTED",
+      "harsh_score": 68,
+      "implemented_feature_count": 6,
+      "partial_feature_count": 2,
+      "scaffolded_feature_count": 0,
+      "blocked_feature_count": 0,
+      "failed_feature_count": 0,
+      "missing_feature_count": 3,
+      "logical_component_count": 4,
+      "element_count": 19,
+      "confidence": "HIGH",
+      "distinct_parameters": [
+        {
+          "parameter": "project_structure_quality",
+          "status": "IMPLEMENTED",
+          "score": 84,
+          "evidence": [
+            "src-layout with pyproject.toml [tool.setuptools.packages.find] where=src",
+            "188 modules across 37 cohesive packages, no circular-import workarounds observed",
+            "every module opens with a rationale docstring explaining the design choice, not just the behaviour"
+          ],
+          "gaps": [
+            "src/jarvis/agents/ and src/jarvis/orchestrator/ are empty package directories (0 LOC) - architectural residue from an abandoned design"
+          ]
+        },
+        {
+          "parameter": "dependency_integrity",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 52,
+          "evidence": [
+            "requirements.txt declares 25 dependencies with inline justification comments",
+            "23 of 24 probed imports resolve in the active interpreter"
+          ],
+          "gaps": [
+            "soundfile is declared in requirements.txt but IS NOT INSTALLED; three modules document working around its absence (voice/player.py:5, perception/voice.py:265, main.py:691)",
+            "no lockfile, no pinned versions (all constraints are >=), no virtualenv - the environment is not reproducible",
+            "requirements.txt and pyproject.toml do not share a dependency list; pyproject declares no dependencies at all"
+          ]
+        },
+        {
+          "parameter": "environment_readiness",
+          "status": "BLOCKED",
+          "score": 35,
+          "evidence": [
+            "tests/env_check.py executed live: '[OK] microphone available'",
+            ".env exists, is gitignored, and contains 13 non-secret local settings"
+          ],
+          "gaps": [
+            "env_check.py returns 'NOT READY': LM Studio unreachable on :1234, OPENAI_API_KEY missing",
+            "no OPENAI / ANTHROPIC / OPENROUTER key present in .env or process environment",
+            "adb is not on PATH, so the entire phone subsystem is unregistered at runtime"
+          ]
+        },
+        {
+          "parameter": "configuration_quality",
+          "status": "IMPLEMENTED",
+          "score": 76,
+          "evidence": [
+            "config.py implements env-over-YAML precedence with dotted-path lookup",
+            "config/settings.yaml carries decision provenance inline (the 2026-09-20 trusted_automation change and its exact blast radius)",
+            "config.validate() degrades to a warning rather than refusing to start"
+          ],
+          "gaps": [
+            "no schema validation of settings.yaml - a typo in a key is silently a None",
+            "no typed settings object; every consumer re-parses via get() with string keys"
+          ]
+        },
+        {
+          "parameter": "runtime_stability",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 70,
+          "evidence": [
+            "2069 tests pass in 70.75s with zero failures and zero errors",
+            "422 try blocks, 0 bare 'except:' - exception handling is deliberate throughout",
+            "logs/audit.log shows a complete real run on 2026-09-10 (plan_created -> tool_executed -> task_succeeded)"
+          ],
+          "gaps": [
+            "main.JARVIS.initialize() returns False in the current environment: no model provider is reachable, so the process cannot start",
+            "last verified real execution was 2026-09-10, 12 days before this audit"
+          ]
+        },
+        {
+          "parameter": "architecture_clarity",
+          "status": "IMPLEMENTED",
+          "score": 86,
+          "evidence": [
+            "clean separation: perception / brain / planner / tasks / tools / permissions / verification are independently testable",
+            "provider-independent model layer: no vendor name appears in calling code (brain/models.py)",
+            "trust boundary is a first-class module (perception/untrusted.py) rather than scattered sanitisation"
+          ],
+          "gaps": [
+            "two empty package directories imply an orchestrator/agents design that was replaced but not removed"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L1-F01",
+          "name": "src-layout package and build configuration",
+          "status": "IMPLEMENTED",
+          "evidence": "pyproject.toml build-system + packages.find where=src; imports resolve under PYTHONPATH=src"
+        },
+        {
+          "feature_id": "L1-F02",
+          "name": "Layered configuration loader (env over YAML)",
+          "status": "IMPLEMENTED",
+          "evidence": "src/jarvis/config.py Config.get() checks os.environ then dotted YAML path"
+        },
+        {
+          "feature_id": "L1-F03",
+          "name": "Offline-safe test harness with opt-in hardware markers",
+          "status": "IMPLEMENTED",
+          "evidence": "tests/conftest.py forces JARVIS_OFFLINE session-wide; pyproject addopts deselects hardware/browser; verified 28 deselected"
+        },
+        {
+          "feature_id": "L1-F04",
+          "name": "Environment readiness check",
+          "status": "IMPLEMENTED",
+          "evidence": "tests/env_check.py executed live, produced per-item OK/FAIL with remediation text"
+        },
+        {
+          "feature_id": "L1-F05",
+          "name": "Structured logging to console and file",
+          "status": "IMPLEMENTED",
+          "evidence": "main.configure_logging() with StreamHandler + FileHandler(logs/jarvis.log, utf-8)"
+        },
+        {
+          "feature_id": "L1-F06",
+          "name": "Graceful-degradation bootstrap",
+          "status": "IMPLEMENTED",
+          "evidence": "missing microphone, missing OPENAI key, missing soundfile and missing adb each disable one surface rather than failing startup; config.validate() documents this explicitly"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "No dependency lockfile or version pinning - builds are not reproducible",
+        "No virtualenv; the project runs against the system Python 3.12.10",
+        "No packaging or distribution artifact has ever been built",
+        "Two empty package directories left in the tree"
+      ],
+      "critical_risks": [
+        "The declared dependency set does not match the installed set (soundfile), so a clean install on another machine has never been proven to work"
+      ]
+    },
+    {
+      "level_number": 2,
+      "level_name": "CORE_FUNCTIONALITY",
+      "current_state": "PARTIALLY_IMPLEMENTED",
+      "harsh_score": 64,
+      "implemented_feature_count": 26,
+      "partial_feature_count": 3,
+      "scaffolded_feature_count": 1,
+      "blocked_feature_count": 1,
+      "failed_feature_count": 0,
+      "missing_feature_count": 2,
+      "logical_component_count": 12,
+      "element_count": 96,
+      "confidence": "HIGH",
+      "distinct_parameters": [
+        {
+          "parameter": "core_feature_completion",
+          "status": "IMPLEMENTED",
+          "score": 80,
+          "evidence": [
+            "38 tools registered across 7 categories, enumerated at runtime via tests/catalog_check.py",
+            "planner (723 LOC) -> task engine -> action engine -> verifier -> recovery -> metrics -> audit is a complete closed loop",
+            "CLI exposes 20+ subcommands including execute, task status/cancel, approve/deny, emergency-stop, audit, recall, continue, health, screen, privacy"
+          ],
+          "gaps": [
+            "browser and app tools are exercised only under the opt-in browser marker (12 tests) and were not run in this audit",
+            "phone tools (4) and whatsapp_send are absent from the live catalog because adb is not installed"
+          ]
+        },
+        {
+          "parameter": "workflow_integrity",
+          "status": "IMPLEMENTED",
+          "score": 78,
+          "evidence": [
+            "tasks/ is 2444 LOC covering engine, action_engine, store, recovery, references, task state",
+            "logs/audit.log demonstrates the full chain end to end on real input ('what is 17 percent of 4820')",
+            "interrupted tasks are durable and resumable (MemoryStore.unfinished_tasks, TaskStore.interrupted)"
+          ],
+          "gaps": [
+            "recall.py deliberately stops at proposing resumption and never replays side-effecting steps - correct, but means 'continue my work' is advisory only"
+          ]
+        },
+        {
+          "parameter": "functional_correctness",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 62,
+          "evidence": [
+            "2069 tests pass; 91 test files; test-to-source LOC ratio 0.58:1",
+            "planner rejects plans referencing unknown tools before execution",
+            "PLACEHOLDER regex rejects model-invented paths (angle-bracket templates, path/to/, Users/USER, /tmp on Windows) - each pattern documented as observed live"
+          ],
+          "gaps": [
+            "every LLM-dependent path is verified against fake providers only; no live model has answered in this environment",
+            "correctness of the 38 tools against the real OS is covered by 16 hardware tests that were last run once, on 2026-09-16"
+          ]
+        },
+        {
+          "parameter": "integration_quality",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 60,
+          "evidence": [
+            "tests/test_main_integration.py, test_operator_e2e.py, test_voice_e2e.py exercise cross-component paths",
+            "single event bus (events/bus.py) connects perception, tasks, voice and HUD"
+          ],
+          "gaps": [
+            "PriorityScheduler (scheduler/priority.py) is built and tested but reached by nothing in src/ - NEXT.md line 1150 states a grep finds only tests/",
+            "settings.yaml disables three of four declared agents (computer_use, coding, research all enabled:false)"
+          ]
+        },
+        {
+          "parameter": "error_handling",
+          "status": "IMPLEMENTED",
+          "score": 82,
+          "evidence": [
+            "422 try blocks, zero bare excepts across 43267 LOC",
+            "failure is modelled as state not exception: CommandResult carries which wall was hit; VerificationOutcome.UNVERIFIABLE is never reported as success",
+            "tasks/recovery.py is a dedicated recovery engine with metrics (recoveries_attempted / recoveries_succeeded)"
+          ],
+          "gaps": [
+            "280 of the 422 handlers catch bare Exception, which can mask defects in the ~66% of paths that use it"
+          ]
+        },
+        {
+          "parameter": "user_flow_completion",
+          "status": "BLOCKED",
+          "score": 40,
+          "evidence": [
+            "fast-path router handles common intents without an LLM at 0.143 ms p50 (measured, tests/test_phone_latency.py)",
+            "calibration engine has 9 stages and a console reviewer for first run"
+          ],
+          "gaps": [
+            "the primary flow - speak or type a request, get a plan, get it executed - cannot run today: no model provider is reachable",
+            "anything requiring planning is unverifiable until the model blocker is cleared (NEXT.md states this as the #1 next step)"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L2-F01",
+          "name": "Tool base class and registry",
+          "status": "IMPLEMENTED",
+          "evidence": "tools/base.py + tools/registry.py; test_tool_registry.py"
+        },
+        {
+          "feature_id": "L2-F02",
+          "name": "38-tool catalog across 7 categories",
+          "status": "IMPLEMENTED",
+          "evidence": "tests/catalog_check.py executed live, printed all 38 with risk and confirmation flags"
+        },
+        {
+          "feature_id": "L2-F03",
+          "name": "Per-tool risk classification",
+          "status": "IMPLEMENTED",
+          "evidence": "catalog_check output: safe/low/medium/high/critical assigned per tool; delete_file=critical, run_powershell=high"
+        },
+        {
+          "feature_id": "L2-F04",
+          "name": "LLM planner with constrained JSON-schema decoding",
+          "status": "IMPLEMENTED",
+          "evidence": "planner/planner.py PLAN_SCHEMA with strict:true, mirrored to the prompt so the two cannot drift"
+        },
+        {
+          "feature_id": "L2-F05",
+          "name": "Plan validation against the live registry",
+          "status": "IMPLEMENTED",
+          "evidence": "planner rejects unknown tools before execution; test_planner.py"
+        },
+        {
+          "feature_id": "L2-F06",
+          "name": "Plan placeholder/hallucination rejection",
+          "status": "IMPLEMENTED",
+          "evidence": "planner/planner.py PLACEHOLDER regex, 7 pattern families each annotated with the live failure that motivated it"
+        },
+        {
+          "feature_id": "L2-F07",
+          "name": "Plan token budget cap",
+          "status": "IMPLEMENTED",
+          "evidence": "PLAN_TOKEN_BUDGET=900 with rationale: 3s failure beats 80s failure"
+        },
+        {
+          "feature_id": "L2-F08",
+          "name": "Task engine and state machine",
+          "status": "IMPLEMENTED",
+          "evidence": "tasks/engine.py, tasks/task.py; test_task_state.py"
+        },
+        {
+          "feature_id": "L2-F09",
+          "name": "Durable task store with interrupted-task recovery",
+          "status": "IMPLEMENTED",
+          "evidence": "tasks/store.py; data/tasks.db 180KB populated; TaskStore.interrupted()"
+        },
+        {
+          "feature_id": "L2-F10",
+          "name": "Step retry",
+          "status": "IMPLEMENTED",
+          "evidence": "metrics.retries counter; tasks/engine.py"
+        },
+        {
+          "feature_id": "L2-F11",
+          "name": "Failure recovery engine",
+          "status": "IMPLEMENTED",
+          "evidence": "tasks/recovery.py; test_recovery.py"
+        },
+        {
+          "feature_id": "L2-F12",
+          "name": "Post-action verifier",
+          "status": "IMPLEMENTED",
+          "evidence": "verification/verifier.py with CONFIRMED/CONTRADICTED/UNVERIFIABLE; test_verifier.py; logs/metrics.json shows 4 verifications recorded"
+        },
+        {
+          "feature_id": "L2-F13",
+          "name": "Step-reference resolution between plan steps",
+          "status": "IMPLEMENTED",
+          "evidence": "tasks/references.py; test_references.py"
+        },
+        {
+          "feature_id": "L2-F14",
+          "name": "Action engine (reflex-arc fast path into execution)",
+          "status": "IMPLEMENTED",
+          "evidence": "tasks/action_engine.py; test_action_engine.py"
+        },
+        {
+          "feature_id": "L2-F15",
+          "name": "Metrics counters and health report",
+          "status": "IMPLEMENTED",
+          "evidence": "metrics.py 178 LOC; logs/metrics.json written with real p50/p95 latencies"
+        },
+        {
+          "feature_id": "L2-F16",
+          "name": "JSONL audit log of every tool execution",
+          "status": "IMPLEMENTED",
+          "evidence": "logs/audit.log 26KB; each line carries tool, args, risk, approval, task_id, duration_ms"
+        },
+        {
+          "feature_id": "L2-F17",
+          "name": "CLI with 20+ subcommands",
+          "status": "IMPLEMENTED",
+          "evidence": "cli.py argparse subparsers: calibrate, tools, execute, task, approve, deny, permissions, emergency-stop, audit, recall, continue, workflows, automations, health, screen, watch, privacy"
+        },
+        {
+          "feature_id": "L2-F18",
+          "name": "Emergency stop",
+          "status": "IMPLEMENTED",
+          "evidence": "permissions/policy.py threading-guarded stop; cli emergency-stop subcommand"
+        },
+        {
+          "feature_id": "L2-F19",
+          "name": "Fast-path no-LLM intent router",
+          "status": "IMPLEMENTED",
+          "evidence": "fastpath/ 1808 LOC; measured 0.143 ms p50 full route in test_phone_latency.py"
+        },
+        {
+          "feature_id": "L2-F20",
+          "name": "Hinglish / bilingual intent handling",
+          "status": "IMPLEMENTED",
+          "evidence": "fastpath/hinglish.py 189 LOC; test_hinglish.py"
+        },
+        {
+          "feature_id": "L2-F21",
+          "name": "Wake-word detection",
+          "status": "IMPLEMENTED",
+          "evidence": "voice/wake.py; test_wake_word.py"
+        },
+        {
+          "feature_id": "L2-F22",
+          "name": "Voice activity detection",
+          "status": "IMPLEMENTED",
+          "evidence": "voice/vad.py using pysilero-vad; test_voice_vad.py"
+        },
+        {
+          "feature_id": "L2-F23",
+          "name": "Barge-in / interruptible playback",
+          "status": "IMPLEMENTED",
+          "evidence": "voice/player.py; measured on real sound card at 196.75 ms p50 (NEXT.md hardware cycle)"
+        },
+        {
+          "feature_id": "L2-F24",
+          "name": "Push-to-talk hotkey",
+          "status": "IMPLEMENTED",
+          "evidence": "hotkey/pushtotalk.py"
+        },
+        {
+          "feature_id": "L2-F25",
+          "name": "Automation rules engine",
+          "status": "IMPLEMENTED",
+          "evidence": "automation/rules.py + engine.py 646 LOC; config/automations.json; test_automation_engine.py, test_automation_rules.py"
+        },
+        {
+          "feature_id": "L2-F26",
+          "name": "First-run calibration, 9 stages",
+          "status": "IMPLEMENTED",
+          "evidence": "calibration/ 16 modules, 956 LOC; stages: environment, identity, interaction, language, memory, preferences, security, voice, workflow; test_calibration.py"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "PriorityScheduler is dead code in src/ - built, tested, called by nothing",
+        "Multi-agent orchestration is declared in settings.yaml but the agents/ and orchestrator/ packages are empty",
+        "No conversational multi-turn dialogue manager; each request is planned in isolation apart from a 4-turn conversation slice in context",
+        "Browser and desktop-control tools are excluded from the default suite, so their real-world correctness rests on 28 rarely-run tests"
+      ],
+      "critical_risks": [
+        "The headline user flow is inoperable in the current environment - the system cannot plan without a model provider",
+        "280 bare 'except Exception' handlers can convert defects into silent degradation on paths without a test"
+      ]
+    },
+    {
+      "level_number": 3,
+      "level_name": "DATA_AND_KNOWLEDGE",
+      "current_state": "IMPLEMENTED",
+      "harsh_score": 70,
+      "implemented_feature_count": 12,
+      "partial_feature_count": 2,
+      "scaffolded_feature_count": 0,
+      "blocked_feature_count": 0,
+      "failed_feature_count": 0,
+      "missing_feature_count": 4,
+      "logical_component_count": 8,
+      "element_count": 30,
+      "confidence": "HIGH",
+      "distinct_parameters": [
+        {
+          "parameter": "data_completeness",
+          "status": "IMPLEMENTED",
+          "score": 78,
+          "evidence": [
+            "7 populated SQLite databases on disk: memory.db 872KB, tasks.db 180KB, workflows.db 24KB, interactions.db 20KB, windows.db 20KB, habits.db 16KB, taste.db 16KB",
+            "MemoryStore covers three distinct jobs - working memory, semantic memory, activity timeline - in one schema"
+          ],
+          "gaps": [
+            "interactions.db, taste.db and windows.db are at near-minimum page counts, i.e. barely populated; real usage data is thin"
+          ]
+        },
+        {
+          "parameter": "data_quality",
+          "status": "IMPLEMENTED",
+          "score": 74,
+          "evidence": [
+            "knowledge graph refuses model-asserted edges: relate() requires an evidence string, edges carry observation counts, confident_edges() filters at CONFIDENT_OBSERVATIONS=2",
+            "MemoryStore._is_noise() filters trivia out of the durable record",
+            "DURABLE_TYPES restricts embedding to 6 entry types that carry lasting meaning"
+          ],
+          "gaps": [
+            "no data-quality assertions or invariant checks run against the live databases",
+            "no deduplication across the overlapping timeline (memory.db) and interaction slots (interactions.db)"
+          ]
+        },
+        {
+          "parameter": "schema_quality",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 55,
+          "evidence": [
+            "each store owns its schema in a private _init_db(); thread-safe via explicit locks",
+            "knowledge graph is deliberately two tables with bounded traversal, justified in the module docstring"
+          ],
+          "gaps": [
+            "NO MIGRATION SYSTEM across 7 independent schemas - a schema change on a populated 872KB memory.db has no upgrade path",
+            "no schema version column observed in any store",
+            "no foreign-key enforcement or referential-integrity audit"
+          ]
+        },
+        {
+          "parameter": "ingestion_quality",
+          "status": "IMPLEMENTED",
+          "score": 72,
+          "evidence": [
+            "notifications/ pipeline is a real four-stage chain: parser -> dedup -> classifier -> pipeline (984 LOC)",
+            "perception/runtime.py writes only 'significant' observations to the timeline, gated on delta.significance >= SIGNIFICANT"
+          ],
+          "gaps": [
+            "no document/corpus ingestion at all - there is no chunker, no loader, no corpus table"
+          ]
+        },
+        {
+          "parameter": "retrieval_foundation",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 58,
+          "evidence": [
+            "MemoryStore.recall() does embedding cosine similarity with a documented token-overlap fallback",
+            "interaction graph answers slot queries in 0.0004 ms p50 by maintaining direct references on write",
+            "windows.db recent(50) over 50,000 rows measured at 1.26 ms"
+          ],
+          "gaps": [
+            "recall is a brute-force O(n) scan with Python-level cosine - no vector index, no ANN, no SQLite FTS5",
+            "will degrade linearly as memory.db grows; 872KB today, unbounded by design"
+          ]
+        },
+        {
+          "parameter": "data_consistency",
+          "status": "IMPLEMENTED",
+          "score": 68,
+          "evidence": [
+            "threading.Lock around every store's writes; sqlite3.connect(timeout=10)",
+            "interaction graph documents write-through to MemoryStore when one is attached"
+          ],
+          "gaps": [
+            "no cross-store transaction: a task can be recorded in tasks.db and fail to reach memory.db with no reconciliation"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L3-F01",
+          "name": "MemoryStore: working + semantic + timeline",
+          "status": "IMPLEMENTED",
+          "evidence": "memory/store.py; data/memory.db 872KB populated"
+        },
+        {
+          "feature_id": "L3-F02",
+          "name": "Semantic recall with graceful lexical fallback",
+          "status": "IMPLEMENTED",
+          "evidence": "MemoryStore.recall() + _lexical_score(); embeddings.cosine()"
+        },
+        {
+          "feature_id": "L3-F03",
+          "name": "Evidence-backed knowledge graph",
+          "status": "IMPLEMENTED",
+          "evidence": "graph/knowledge.py 297 LOC; relate() requires evidence; test_knowledge_graph.py"
+        },
+        {
+          "feature_id": "L3-F04",
+          "name": "Recent Interaction Graph with O(1) slot reads",
+          "status": "IMPLEMENTED",
+          "evidence": "interaction/graph.py 486 LOC; measured 0.0004 ms p50; test_interaction_graph.py"
+        },
+        {
+          "feature_id": "L3-F05",
+          "name": "Contact book with multi-token alias resolution",
+          "status": "IMPLEMENTED",
+          "evidence": "graph/contacts.py 160 LOC; config/contacts.json; test_contacts.py"
+        },
+        {
+          "feature_id": "L3-F06",
+          "name": "People graph",
+          "status": "IMPLEMENTED",
+          "evidence": "graph/people.py 355 LOC; test_people.py"
+        },
+        {
+          "feature_id": "L3-F07",
+          "name": "Entity resolution",
+          "status": "IMPLEMENTED",
+          "evidence": "interaction/resolver.py 529 LOC; measured 0.056 ms p50; test_entity_resolution.py"
+        },
+        {
+          "feature_id": "L3-F08",
+          "name": "Durable task store",
+          "status": "IMPLEMENTED",
+          "evidence": "tasks/store.py; data/tasks.db 180KB"
+        },
+        {
+          "feature_id": "L3-F09",
+          "name": "Workflow store (learned procedures)",
+          "status": "IMPLEMENTED",
+          "evidence": "workflows.py; data/workflows.db 24KB; test_workflows.py"
+        },
+        {
+          "feature_id": "L3-F10",
+          "name": "Habit store",
+          "status": "IMPLEMENTED",
+          "evidence": "habits.py; data/habits.db 16KB"
+        },
+        {
+          "feature_id": "L3-F11",
+          "name": "Notification parse/dedup/classify pipeline",
+          "status": "IMPLEMENTED",
+          "evidence": "notifications/ 5 modules 984 LOC; test_phone_notifications.py"
+        },
+        {
+          "feature_id": "L3-F12",
+          "name": "Retention and deletion controls",
+          "status": "IMPLEMENTED",
+          "evidence": "interaction/graph.py retention_seconds prunes on write; forget_person() removes one person's whole history including dangling slot references; clear() empties everything; MemoryStore.forget()"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "No schema migration or versioning system for any of the 7 databases",
+        "No backup mechanism - data/ is gitignored and exists in exactly one place",
+        "No vector index or FTS index; retrieval is a linear scan",
+        "No document/corpus ingestion layer"
+      ],
+      "critical_risks": [
+        "872KB of accumulated memory and 180KB of task history have no backup and no migration path; a schema change or disk failure loses them permanently"
+      ]
+    },
+    {
+      "level_number": 4,
+      "level_name": "AI_AND_INTELLIGENCE",
+      "current_state": "BLOCKED",
+      "harsh_score": 54,
+      "implemented_feature_count": 11,
+      "partial_feature_count": 3,
+      "scaffolded_feature_count": 0,
+      "blocked_feature_count": 2,
+      "failed_feature_count": 0,
+      "missing_feature_count": 4,
+      "logical_component_count": 5,
+      "element_count": 15,
+      "confidence": "MEDIUM",
+      "distinct_parameters": [
+        {
+          "parameter": "model_integration",
+          "status": "BLOCKED",
+          "score": 40,
+          "evidence": [
+            "brain/models.py 813 LOC: Capability x Tier routing over 4 provider adapters (LMStudio, Anthropic, OpenAI, OpenRouter)",
+            "Status enum distinguishes AVAILABLE / UNAVAILABLE / MISCONFIGURED / UNSUPPORTED with a documented rationale for why a boolean is insufficient",
+            "router.warm() loads weights at startup so the first user command does not pay the cold-load cost"
+          ],
+          "gaps": [
+            "ZERO providers are reachable right now: LM Studio refused connection on :1234 (verified by live probe), and no API key exists for any of the three cloud adapters",
+            "no provider has ever been exercised in this audit; all model behaviour is asserted against fakes"
+          ]
+        },
+        {
+          "parameter": "prompt_quality",
+          "status": "IMPLEMENTED",
+          "score": 78,
+          "evidence": [
+            "constrained decoding via strict JSON schema that mirrors the prompt so they cannot drift",
+            "observed content always goes last in the context and stays fenced (context/engine.py:158)",
+            "PLACEHOLDER regex encodes 7 families of observed model failure"
+          ],
+          "gaps": [
+            "no prompt versioning, no prompt regression tests, no A/B comparison of prompt variants"
+          ]
+        },
+        {
+          "parameter": "embedding_quality",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 42,
+          "evidence": [
+            "three-tier embedder: LMStudioEmbedder, OpenAIEmbedder, HashingEmbedder, chosen by a cached runtime probe",
+            "probe caching documented as fixing a real 3.0s dual-stack localhost timeout per MemoryStore"
+          ],
+          "gaps": [
+            "the ACTIVE embedder today is HashingEmbedder - a 512-dim normalised hashed bag-of-words, which the module itself states 'is not pretending to be a neural embedding'",
+            "word order is discarded entirely; semantic recall is therefore closer to smart TF matching than to embedding search",
+            "no embedding quality has ever been measured"
+          ]
+        },
+        {
+          "parameter": "retrieval_quality",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 38,
+          "evidence": [
+            "two targeted recalls rather than one broad one (procedural limit=2, general limit=3) in context/engine.py:309"
+          ],
+          "gaps": [
+            "NO retrieval metrics of any kind - no recall@k, no MRR, no nDCG, no labelled query set",
+            "top-k is hardcoded at 2 and 3 with no tuning evidence"
+          ]
+        },
+        {
+          "parameter": "RAG_completeness",
+          "status": "MISSING",
+          "score": 18,
+          "evidence": [
+            "AnswerTool and SummarizeTool do retrieve-then-generate over step output and files, with fencing"
+          ],
+          "gaps": [
+            "there is no RAG system in the document sense: no corpus, no chunking, no citation, no grounding attribution, no source ranking",
+            "retrieval is over the assistant's own memory entries only"
+          ]
+        },
+        {
+          "parameter": "reasoning_quality",
+          "status": "BLOCKED",
+          "score": 45,
+          "evidence": [
+            "DEEP tier routes planning to cloud with the documented rationale that small local models produce broken plans",
+            "MAX_STEPS=12 bounds plan complexity"
+          ],
+          "gaps": [
+            "unmeasurable today - no model answers",
+            "no plan-quality benchmark, no success-rate-by-model comparison"
+          ]
+        },
+        {
+          "parameter": "hallucination_control",
+          "status": "IMPLEMENTED",
+          "score": 82,
+          "evidence": [
+            "four independent layers: plan schema constraint, registry validation, PLACEHOLDER rejection, and post-action verification",
+            "VerificationOutcome.UNVERIFIABLE is explicitly never reported as success (verification/verifier.py docstring)",
+            "knowledge graph will not store a model-asserted fact without evidence",
+            "logs/metrics.json records verification.unverifiable=4 out of 4 - the system was honest about not being able to confirm"
+          ],
+          "gaps": [
+            "no hallucination rate has been measured; the controls are structural, not evaluated"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L4-F01",
+          "name": "Provider-independent model router (capability x tier)",
+          "status": "IMPLEMENTED",
+          "evidence": "brain/models.py Capability/Tier enums; no vendor name in calling code"
+        },
+        {
+          "feature_id": "L4-F02",
+          "name": "LM Studio provider adapter",
+          "status": "IMPLEMENTED",
+          "evidence": "brain/models.py:123 LMStudioProvider"
+        },
+        {
+          "feature_id": "L4-F03",
+          "name": "Anthropic provider adapter",
+          "status": "IMPLEMENTED",
+          "evidence": "brain/models.py:230 AnthropicProvider with explicit 'package is not installed' detail"
+        },
+        {
+          "feature_id": "L4-F04",
+          "name": "OpenAI provider adapter",
+          "status": "IMPLEMENTED",
+          "evidence": "brain/models.py:307 OpenAIProvider"
+        },
+        {
+          "feature_id": "L4-F05",
+          "name": "OpenRouter provider adapter",
+          "status": "IMPLEMENTED",
+          "evidence": "brain/models.py:389 OpenRouterProvider; test_openrouter.py; commit 98d9819"
+        },
+        {
+          "feature_id": "L4-F06",
+          "name": "Four-state provider status taxonomy",
+          "status": "IMPLEMENTED",
+          "evidence": "Status enum AVAILABLE/UNAVAILABLE/MISCONFIGURED/UNSUPPORTED with .usable property"
+        },
+        {
+          "feature_id": "L4-F07",
+          "name": "Provider timeout guard that raises rather than fabricates",
+          "status": "IMPLEMENTED",
+          "evidence": "ProviderTimeout at brain/models.py:378; NEXT.md line 609"
+        },
+        {
+          "feature_id": "L4-F08",
+          "name": "Startup model warm-up",
+          "status": "IMPLEMENTED",
+          "evidence": "router.warm() called in main.initialize(); commit 6f90133"
+        },
+        {
+          "feature_id": "L4-F09",
+          "name": "Three-tier embedding abstraction with runtime probe",
+          "status": "IMPLEMENTED",
+          "evidence": "memory/embeddings.py build_embedder() with _PROBED cache; test_embedder_probe.py"
+        },
+        {
+          "feature_id": "L4-F10",
+          "name": "Untrusted-content prompt boundary (nonce-fenced)",
+          "status": "IMPLEMENTED",
+          "evidence": "perception/untrusted.py 122 LOC; per-process token_hex(4) nonce; used at 9 call sites"
+        },
+        {
+          "feature_id": "L4-F11",
+          "name": "Context engine assembling time/machine/screen/memory/activity",
+          "status": "IMPLEMENTED",
+          "evidence": "context/engine.py 360 LOC; collects only from sources that are working and records context.unavailable"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "No live model provider - the entire level is unverifiable at runtime",
+        "Active embedder is a hashed bag-of-words, not a neural embedding",
+        "No retrieval metrics, no generation metrics, no hallucination measurement",
+        "No RAG corpus, chunking, or citation"
+      ],
+      "critical_risks": [
+        "Every AI claim in this system rests on tests against fake providers. The design is sound; the behaviour is unproven.",
+        "Semantic memory accumulated over time is being indexed with hashed bag-of-words vectors. If a real embedder is later enabled, stored vectors are incompatible and no re-index path was found, so existing memory would silently stop matching."
+      ]
+    },
+    {
+      "level_number": 5,
+      "level_name": "ADVANCED_INTELLIGENCE",
+      "current_state": "PARTIALLY_IMPLEMENTED",
+      "harsh_score": 42,
+      "implemented_feature_count": 6,
+      "partial_feature_count": 2,
+      "scaffolded_feature_count": 1,
+      "blocked_feature_count": 0,
+      "failed_feature_count": 0,
+      "missing_feature_count": 3,
+      "logical_component_count": 6,
+      "element_count": 24,
+      "confidence": "MEDIUM",
+      "distinct_parameters": [
+        {
+          "parameter": "hybrid_retrieval",
+          "status": "MISSING",
+          "score": 0,
+          "evidence": [],
+          "gaps": [
+            "Exhaustive grep for bm25|hybrid.retriev|sparse|dense.fusion across src/ returns zero matches. Retrieval is single-mode dense cosine with a lexical fallback, not a fusion."
+          ]
+        },
+        {
+          "parameter": "reranking",
+          "status": "MISSING",
+          "score": 0,
+          "evidence": [],
+          "gaps": [
+            "Exhaustive grep for rerank|cross.encoder returns zero matches. Top-k is returned in raw similarity order."
+          ]
+        },
+        {
+          "parameter": "query_transformation",
+          "status": "MISSING",
+          "score": 0,
+          "evidence": [],
+          "gaps": [
+            "Exhaustive grep for query.expansion|query.transform|hyde|multi.query returns zero matches. The user string is embedded as typed."
+          ]
+        },
+        {
+          "parameter": "agent_capability",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 58,
+          "evidence": [
+            "a real agent loop exists: plan -> execute -> verify -> recover, bounded at MAX_STEPS=12 and max_tool_iterations=5",
+            "three declared execution modes (ULTRA_LOW_LATENCY / LOW_REASONING / ULTRA_LATENCY_REASONING) with a router that picks"
+          ],
+          "gaps": [
+            "single agent only; src/jarvis/agents/ and src/jarvis/orchestrator/ are empty directories",
+            "settings.yaml has computer_use, coding and research agents all enabled:false",
+            "no agent-to-agent delegation, no sub-agent spawning, no shared scratchpad"
+          ]
+        },
+        {
+          "parameter": "memory_quality",
+          "status": "IMPLEMENTED",
+          "score": 76,
+          "evidence": [
+            "four memory systems with different time constants: interaction slots (microseconds), working memory (in-process), semantic memory (durable, embedded), timeline (durable, chronological)",
+            "taste model and habits add preference memory; predict/ adds anticipation"
+          ],
+          "gaps": [
+            "no consolidation or forgetting curve; semantic memory grows without bound",
+            "quality never measured"
+          ]
+        },
+        {
+          "parameter": "tool_orchestration",
+          "status": "IMPLEMENTED",
+          "score": 80,
+          "evidence": [
+            "38 tools behind one registry, one permission gate, one audit log and one verifier",
+            "tools/phone.py routes phone actions through the same chain rather than around it - explicitly noted as a design choice",
+            "scheduler/parallel.py runs independent reads concurrently (commit 6f90133); test_parallel.py, test_async_exec.py"
+          ],
+          "gaps": [
+            "PriorityScheduler (P0-P4) is SCAFFOLDED: built, tested, and reached by nothing in src/ (NEXT.md:1150)",
+            "tool-selection quality is unmeasured"
+          ]
+        },
+        {
+          "parameter": "adaptive_behavior",
+          "status": "IMPLEMENTED",
+          "score": 68,
+          "evidence": [
+            "taste/ (824 LOC): observer, model, context - learns preference from observed behaviour",
+            "habits.py (recurring-pattern analysis), predict/predictor.py (anticipation)",
+            "reflex/ (1394 LOC) including a torch net that anticipates the next action, with the honest caveat in NEXT.md:910 that the training label is a weak proxy, not ground truth"
+          ],
+          "gaps": [
+            "reflex net requires torch, installed here as a CPU build with no CUDA (NEXT.md:337)",
+            "no measurement of whether adaptation improves outcomes - only that it runs"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L5-F01",
+          "name": "Fast-path intent router with three execution modes",
+          "status": "IMPLEMENTED",
+          "evidence": "fastpath/router.py 597 LOC; measured 0.143 ms p50 full route"
+        },
+        {
+          "feature_id": "L5-F02",
+          "name": "Reflex arc (anticipatory action net)",
+          "status": "IMPLEMENTED",
+          "evidence": "reflex/ 7 modules 1394 LOC; test_reflex.py, test_stream.py; measured over 3000 iterations (NEXT.md:337)"
+        },
+        {
+          "feature_id": "L5-F03",
+          "name": "Taste model learned from observed behaviour",
+          "status": "IMPLEMENTED",
+          "evidence": "taste/ 4 modules 824 LOC; data/taste.db; test_taste.py"
+        },
+        {
+          "feature_id": "L5-F04",
+          "name": "Habit detection",
+          "status": "IMPLEMENTED",
+          "evidence": "habits.py; data/habits.db"
+        },
+        {
+          "feature_id": "L5-F05",
+          "name": "Action prediction",
+          "status": "IMPLEMENTED",
+          "evidence": "predict/predictor.py 311 LOC; test_predict.py"
+        },
+        {
+          "feature_id": "L5-F06",
+          "name": "Parallel execution of independent steps",
+          "status": "IMPLEMENTED",
+          "evidence": "scheduler/parallel.py; test_parallel.py; commit 6f90133"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "Hybrid retrieval: entirely absent",
+        "Reranking: entirely absent",
+        "Query transformation: entirely absent",
+        "Multi-agent orchestration: two empty package directories where it was designed to live",
+        "PriorityScheduler: scaffolded dead code"
+      ],
+      "critical_risks": [
+        "Three of the seven parameters this level is defined by do not exist in the codebase at all. The score is not a judgement on quality; it is a count of absence."
+      ]
+    },
+    {
+      "level_number": 6,
+      "level_name": "USER_EXPERIENCE",
+      "current_state": "PARTIALLY_IMPLEMENTED",
+      "harsh_score": 55,
+      "implemented_feature_count": 7,
+      "partial_feature_count": 3,
+      "scaffolded_feature_count": 0,
+      "blocked_feature_count": 0,
+      "failed_feature_count": 0,
+      "missing_feature_count": 3,
+      "logical_component_count": 3,
+      "element_count": 15,
+      "confidence": "MEDIUM",
+      "distinct_parameters": [
+        {
+          "parameter": "UI_completeness",
+          "status": "IMPLEMENTED",
+          "score": 70,
+          "evidence": [
+            "real Electron + React + three.js HUD: 1560 LOC of frontend source across App/Core/Panels/Rings/hooks/styles",
+            "built bundle exists and is current: dist/assets/index-BYFZJzxR.js 1,011,248 bytes + 9,042-byte CSS, built 2026-09-16",
+            "backend: FastAPI /health, /api/latency, /ws/telemetry (ui/server.py 395 LOC, ui/hub.py 197 LOC)",
+            "CLI is a complete second surface with 20+ subcommands"
+          ],
+          "gaps": [
+            "commit 3b77c52 claims 'every panel showing real data' but no frontend test exists to pin that"
+          ]
+        },
+        {
+          "parameter": "UX_quality",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 60,
+          "evidence": [
+            "transparent click-through overlay - the HUD never steals focus or blocks the desktop it narrates",
+            "telemetry publish measured at 6.7 us with 50 stalled subscribers, so watching cannot slow the assistant (NEXT.md:515) - the design rule the whole HUD serves",
+            "speech/status.py provides a deliberate spoken vocabulary"
+          ],
+          "gaps": [
+            "NEXT.md:579 states plainly under 'What is NOT verified' that no frame rate has ever been measured",
+            "no user testing of any kind"
+          ]
+        },
+        {
+          "parameter": "responsiveness",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 55,
+          "evidence": [
+            "WebSocket push plus polled REST split so a slow poll cannot stall the stream",
+            "fast-path answers at sub-millisecond, bypassing the model entirely for common intents"
+          ],
+          "gaps": [
+            "no frame-rate measurement",
+            "fixed desktop overlay only; no layout adaptation",
+            "end-to-end voice-to-response latency has never been measured with a live model"
+          ]
+        },
+        {
+          "parameter": "accessibility",
+          "status": "MISSING",
+          "score": 8,
+          "evidence": [],
+          "gaps": [
+            "exactly 1 accessibility attribute (aria-/role=/alt=/tabIndex) across 739 LOC of JSX, in Rings.jsx",
+            "no keyboard navigation, no focus management, no screen-reader labelling, no reduced-motion handling on a three.js animated surface",
+            "no contrast validation on a transparent overlay, where contrast is the hardest problem"
+          ]
+        },
+        {
+          "parameter": "interaction_quality",
+          "status": "IMPLEMENTED",
+          "score": 68,
+          "evidence": [
+            "three input surfaces: voice (wake word plus push-to-talk), CLI, and HUD",
+            "barge-in verified on real hardware at 196.75 ms p50",
+            "confirmation prompts route through one console_confirm path"
+          ],
+          "gaps": [
+            "HUD is read-only telemetry; it is not an input surface"
+          ]
+        },
+        {
+          "parameter": "error_feedback",
+          "status": "IMPLEMENTED",
+          "score": 72,
+          "evidence": [
+            "env_check.py prints a remediation line per failure, not just the failure",
+            "Status enum exists specifically so 'not working' is four different messages with four different fixes",
+            "PhoneBridge distinguishes connected/degraded/unauthorised/absent because each has a different remedy"
+          ],
+          "gaps": [
+            "no user-facing error surface in the HUD"
+          ]
+        },
+        {
+          "parameter": "visual_consistency",
+          "status": "IMPLEMENTED",
+          "score": 65,
+          "evidence": [
+            "single 636-LOC stylesheet; uStress shader uniform driven by the slowest measured span so the visual state is data-driven"
+          ],
+          "gaps": [
+            "no design tokens, no documented palette, no component library"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L6-F01",
+          "name": "Transparent click-through Electron HUD shell",
+          "status": "IMPLEMENTED",
+          "evidence": "ui/main.js 5259 bytes + ui/preload.js"
+        },
+        {
+          "feature_id": "L6-F02",
+          "name": "React + three.js HUD renderer",
+          "status": "IMPLEMENTED",
+          "evidence": "ui/app/src/ 7 source files; @react-three/fiber, drei, react-spring/three in package.json; 1MB built bundle"
+        },
+        {
+          "feature_id": "L6-F03",
+          "name": "FastAPI HUD backend with WebSocket telemetry",
+          "status": "IMPLEMENTED",
+          "evidence": "ui/server.py /ws/telemetry; test_hud_server.py (20 tests per NEXT.md:582)"
+        },
+        {
+          "feature_id": "L6-F04",
+          "name": "Non-blocking telemetry hub",
+          "status": "IMPLEMENTED",
+          "evidence": "ui/hub.py; measured publish() at 6.7 us with 50 stalled subscribers"
+        },
+        {
+          "feature_id": "L6-F05",
+          "name": "CLI surface (20+ subcommands)",
+          "status": "IMPLEMENTED",
+          "evidence": "cli.py argparse tree"
+        },
+        {
+          "feature_id": "L6-F06",
+          "name": "Spoken status vocabulary",
+          "status": "IMPLEMENTED",
+          "evidence": "speech/status.py"
+        },
+        {
+          "feature_id": "L6-F07",
+          "name": "Console confirmation prompt for gated actions",
+          "status": "IMPLEMENTED",
+          "evidence": "commands/actions.py console_confirm; permissions/confirmation.py 170 LOC"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "Accessibility is effectively absent across the entire UI",
+        "No frame-rate or render-performance measurement has ever been taken",
+        "HUD has no automated frontend test of any kind"
+      ],
+      "critical_risks": [
+        "A 1MB three.js bundle rendering continuously on a 6GB-GPU laptop is a plausible source of contention with the assistant it is watching, and the cost has never been measured"
+      ]
+    },
+    {
+      "level_number": 7,
+      "level_name": "SECURITY_AND_TRUST",
+      "current_state": "PARTIALLY_IMPLEMENTED",
+      "harsh_score": 62,
+      "implemented_feature_count": 11,
+      "partial_feature_count": 2,
+      "scaffolded_feature_count": 0,
+      "blocked_feature_count": 0,
+      "failed_feature_count": 0,
+      "missing_feature_count": 4,
+      "logical_component_count": 5,
+      "element_count": 9,
+      "confidence": "HIGH",
+      "distinct_parameters": [
+        {
+          "parameter": "authentication",
+          "status": "MISSING",
+          "score": 5,
+          "evidence": [],
+          "gaps": [
+            "No authentication anywhere. The HUD HTTP/WebSocket server has no token, no session, no credential. Grep for auth|token|Authorization in ui/server.py returns nothing."
+          ]
+        },
+        {
+          "parameter": "authorization",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 70,
+          "evidence": [
+            "A real capability-authorization model exists even without identity: PermissionPolicy combines per-tool RiskLevel with a calibrated PermissionLevel to produce AUTOMATIC / CONFIGURABLE / EXPLICIT",
+            "HARD_DENIED_CATEGORIES is evaluated before everything and cannot be reached past by any level, score, or confirmation",
+            "ALWAYS_CONFIRM_CATEGORIES covers 7 capability classes"
+          ],
+          "gaps": [
+            "authorization is about actions, never about actors - there is no principal to authorize",
+            "trusted_automation is currently set to place_call and send_message, so two ALWAYS_CONFIRM capabilities execute unattended at >=0.90 recipient confidence"
+          ]
+        },
+        {
+          "parameter": "secret_management",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 55,
+          "evidence": [
+            "no secret of any kind appears in src/ or config/ (regex scan for sk-*, AIza*, inline api_key assignment returned zero hits)",
+            ".env is gitignored and git ls-files confirms it is untracked",
+            ".env currently contains no credentials at all - only 13 local settings"
+          ],
+          "gaps": [
+            "dotenv only; no OS keyring, no encryption at rest",
+            "when a key is eventually added it will sit in plaintext next to a system that reads the screen"
+          ]
+        },
+        {
+          "parameter": "tenant_isolation",
+          "status": "MISSING",
+          "score": 0,
+          "evidence": [],
+          "gaps": [
+            "Single-user single-machine by design. No isolation primitive exists. Scored as absent rather than N/A per the audit rules."
+          ]
+        },
+        {
+          "parameter": "prompt_injection_defense",
+          "status": "IMPLEMENTED",
+          "score": 84,
+          "evidence": [
+            "perception/untrusted.py implements a STRUCTURAL boundary, not a filter: observed text is fenced with a per-process token_hex(4) nonce the content cannot predict or close",
+            "9 injection pattern families are detected for LABELLING only - the module states explicitly that 'the fence is what actually protects'",
+            "detected attempts are annotated rather than removed, so the user asking 'what is on my screen' sees that the page tried",
+            "fence() is applied at the call sites where observed content enters a prompt: screen.py:523, answer.py:93, summarize.py:98, apps/tools.py:191",
+            "context/engine.py:158 places fenced observation LAST so nothing above it can be confused with user instruction"
+          ],
+          "gaps": [
+            "see retrieval_security - one class of observed content reaches the prompt unfenced"
+          ]
+        },
+        {
+          "parameter": "retrieval_security",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 48,
+          "evidence": [
+            "screen observations are fenced before entering the prompt (context/engine.py:160)"
+          ],
+          "gaps": [
+            "CONFIRMED GAP: context.recent_events renders e.get('subject') UNFENCED at context/engine.py:145-148, and that subject originates from perception/runtime.py:186 as self.world.screen.summary(), which includes the foreground window title. A window or document title is attacker-controllable (any web page sets document.title), so attacker text reaches the planner prompt outside the trust boundary, truncated to 90 chars.",
+            "context.relevant_memories are likewise rendered unfenced at context/engine.py:131-134",
+            "no writer currently persists OCR or screen body text into memory as a durable entry, so the memory path is latent rather than live - but the timeline path is live"
+          ]
+        },
+        {
+          "parameter": "privacy_controls",
+          "status": "IMPLEMENTED",
+          "score": 78,
+          "evidence": [
+            "notifications.allow_previews defaults false - message bodies are never stored by default, and one-time codes and card numbers are withheld even when enabled (settings.yaml)",
+            "screen.sensitive_keywords redacts around password/credit/security/token",
+            "local-first by design: build_embedder prefers local so memory content stays on the machine; faster-whisper enables local STT with no audio leaving the laptop",
+            "cli privacy subcommand reports what perception is processing",
+            "retention_seconds, forget_person(), clear() are real deletion controls"
+          ],
+          "gaps": [
+            "7 databases containing contacts, window titles, task history and message metadata are stored unencrypted on disk"
+          ]
+        },
+        {
+          "parameter": "auditability",
+          "status": "IMPLEMENTED",
+          "score": 80,
+          "evidence": [
+            "logs/audit.log is JSONL, one line per event, carrying tool, args, status, risk, approval, task_id and duration_ms - verified against real records from 2026-09-10",
+            "permissions/audit.py 95 LOC; cli audit subcommand",
+            "every phone command is HMAC-signed so 'what did JARVIS tell my phone to do' has one recorded shape (phone/bridge.py docstring)"
+          ],
+          "gaps": [
+            "audit.log is plain text, append-only by convention only - nothing prevents tampering",
+            "no log rotation; 26KB today, unbounded"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L7-F01",
+          "name": "Nonce-fenced untrusted-content boundary",
+          "status": "IMPLEMENTED",
+          "evidence": "perception/untrusted.py; per-process nonce; 9 call sites"
+        },
+        {
+          "feature_id": "L7-F02",
+          "name": "Injection-attempt detection and annotation",
+          "status": "IMPLEMENTED",
+          "evidence": "INJECTION_PATTERNS 9 families; Untrusted.suspicions / looks_hostile"
+        },
+        {
+          "feature_id": "L7-F03",
+          "name": "Financial hard-deny with no override path",
+          "status": "IMPLEMENTED",
+          "evidence": "safety/financial.py 822 LOC; exposes no override/allow_once/bypass/force entry point; judged by application state (payment URL, payment window, card/bank/UPI field names, Luhn-shaped numbers) rather than button text; test_financial_guard.py, test_runner_financial.py"
+        },
+        {
+          "feature_id": "L7-F04",
+          "name": "Hard-denied category evaluated before all other gates",
+          "status": "IMPLEMENTED",
+          "evidence": "permissions/policy.py HARD_DENIED_CATEGORIES; a test pins that trusted_automation cannot reach past it"
+        },
+        {
+          "feature_id": "L7-F05",
+          "name": "Always-confirm capability list (7 classes)",
+          "status": "IMPLEMENTED",
+          "evidence": "permissions/policy.py ALWAYS_CONFIRM_CATEGORIES"
+        },
+        {
+          "feature_id": "L7-F06",
+          "name": "Three-level calibrated permission model",
+          "status": "IMPLEMENTED",
+          "evidence": "PermissionLevel CAUTIOUS/STANDARD/TRUSTED; test_permissions.py"
+        },
+        {
+          "feature_id": "L7-F07",
+          "name": "Form/PII submission guard",
+          "status": "IMPLEMENTED",
+          "evidence": "safety/forms.py 368 LOC; test_form_policy.py"
+        },
+        {
+          "feature_id": "L7-F08",
+          "name": "JSONL audit log",
+          "status": "IMPLEMENTED",
+          "evidence": "permissions/audit.py; logs/audit.log with verified real records"
+        },
+        {
+          "feature_id": "L7-F09",
+          "name": "Emergency stop",
+          "status": "IMPLEMENTED",
+          "evidence": "permissions/policy.py; cli emergency-stop"
+        },
+        {
+          "feature_id": "L7-F10",
+          "name": "HMAC-signed phone command envelopes",
+          "status": "IMPLEMENTED",
+          "evidence": "phone/protocol.py; measured sign cost 0.007 ms p50; signed even over local USB so the security model does not gain a gap when the transport becomes a LAN socket"
+        },
+        {
+          "feature_id": "L7-F11",
+          "name": "Loopback-only HUD binding",
+          "status": "IMPLEMENTED",
+          "evidence": "ui/server.py DEFAULT_HOST='127.0.0.1' with the docstring 'never to 0.0.0.0'"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "No authentication or authorization of any principal anywhere in the system",
+        "No Origin validation on the HUD WebSocket",
+        "No encryption at rest for 7 databases of personal data",
+        "No tenant isolation primitive"
+      ],
+      "critical_risks": [
+        "HUD WebSocket has no Origin check. WebSockets are not subject to the same-origin policy, so any web page the user visits in any browser can open ws://127.0.0.1:<port>/ws/telemetry and read a live stream of what the assistant is doing and seeing. Loopback binding does not mitigate this class.",
+        "Window titles reach the planner prompt unfenced via the timeline path, defeating the untrusted boundary for one specific, attacker-reachable input.",
+        "trusted_automation set to place_call and send_message means the assistant can call and message people with no human in the loop. This was an explicit, documented operator decision, not a defect - but it is the single largest live risk surface."
+      ]
+    },
+    {
+      "level_number": 8,
+      "level_name": "QUALITY_AND_EVALUATION",
+      "current_state": "PARTIALLY_IMPLEMENTED",
+      "harsh_score": 50,
+      "implemented_feature_count": 6,
+      "partial_feature_count": 3,
+      "scaffolded_feature_count": 0,
+      "blocked_feature_count": 0,
+      "failed_feature_count": 0,
+      "missing_feature_count": 6,
+      "logical_component_count": 3,
+      "element_count": 93,
+      "confidence": "HIGH",
+      "distinct_parameters": [
+        {
+          "parameter": "unit_test_coverage",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 65,
+          "evidence": [
+            "2069 tests pass, 0 fail, 0 error, 70.75s, exit code 0 - executed during this audit",
+            "91 test modules, 25161 test LOC, 0.58 test-LOC per source-LOC",
+            "every one of the 37 packages has at least one dedicated test module"
+          ],
+          "gaps": [
+            "COVERAGE IS UNMEASURED AND UNMEASURABLE: neither pytest-cov nor coverage is installed. Test COUNT is high; test COVERAGE is UNKNOWN and must not be inferred from it."
+          ]
+        },
+        {
+          "parameter": "integration_test_coverage",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 60,
+          "evidence": [
+            "dedicated cross-component suites: test_main_integration.py, test_operator_e2e.py, test_voice_e2e.py, test_voice_loop.py, test_phone_engine.py, test_message_routing.py",
+            "16 hardware tests exercise the real mouse, screen, microphone and speaker; run once on 2026-09-16, 11 passed",
+            "12 browser tests launch a real browser"
+          ],
+          "gaps": [
+            "the 28 hardware/browser tests are deselected by default and were NOT run in this audit",
+            "no integration test uses a live model provider"
+          ]
+        },
+        {
+          "parameter": "evaluation_dataset_quality",
+          "status": "MISSING",
+          "score": 10,
+          "evidence": [
+            "evolve/benchmark.py provides held-out-row benchmarking with a same-run baseline - real methodology, but for the reflex net's search space, not for the assistant"
+          ],
+          "gaps": [
+            "no labelled query set, no golden answers, no task-success dataset, no annotated injection corpus"
+          ]
+        },
+        {
+          "parameter": "retrieval_metrics",
+          "status": "MISSING",
+          "score": 0,
+          "evidence": [],
+          "gaps": [
+            "no recall@k, MRR, nDCG, or any retrieval measurement exists in src/ or tests/"
+          ]
+        },
+        {
+          "parameter": "generation_metrics",
+          "status": "MISSING",
+          "score": 0,
+          "evidence": [],
+          "gaps": [
+            "no faithfulness, groundedness, answer-relevance, or LLM-as-judge evaluation exists"
+          ]
+        },
+        {
+          "parameter": "regression_testing",
+          "status": "IMPLEMENTED",
+          "score": 72,
+          "evidence": [
+            "regression tests are written against specific observed bugs, with the bug documented in the test (the swallowed-stop barge-in regression)",
+            "three latency suites: test_latency.py, test_phone_latency.py, test_voice_hardware_latency.py",
+            "the latency suites deliberately PRINT measurements rather than asserting thresholds, with a stated rationale: a wall-clock audio assertion on a non-realtime OS is a flaky test pretending to be a standard"
+          ],
+          "gaps": [
+            "no automated regression gate - nothing runs the suite except a human typing the command",
+            "performance numbers are recorded in a markdown file, not tracked as a series"
+          ]
+        },
+        {
+          "parameter": "observability",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 55,
+          "evidence": [
+            "metrics.py records tasks, tools, verification, recovery, planner errors and retries with p50/p95 latencies",
+            "logs/metrics.json is a real emitted snapshot",
+            "logs/audit.log is real structured execution history",
+            "HUD streams live telemetry over WebSocket"
+          ],
+          "gaps": [
+            "metrics.json captures a 10-second run with 2 tasks and 4 tool calls - the observability infrastructure has essentially no data in it",
+            "counters only, in-memory, deliberately 'not a metrics backend' (metrics.py docstring)",
+            "no distributed tracing, no error aggregation, no time-series retention, no alerting"
+          ]
+        },
+        {
+          "parameter": "failure_analysis",
+          "status": "IMPLEMENTED",
+          "score": 70,
+          "evidence": [
+            "failures_by_tool Counter identifies the worst tool",
+            "step_failure is a first-class durable memory type, recalled by recall.py",
+            "optimize/analyzer.py 495 LOC analyses recorded behaviour to find its own work",
+            "NEXT.md is a genuine failure-analysis record: it documents negative results (the streaming cycle) and corrects its own published numbers (the 300x barge-in correction)"
+          ],
+          "gaps": [
+            "no post-incident process; analysis is manual and lives in a markdown file"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L8-F01",
+          "name": "2069-test suite, green, 70.75s",
+          "status": "IMPLEMENTED",
+          "evidence": "executed during this audit: '2069 passed, 28 deselected in 70.75s', exit 0"
+        },
+        {
+          "feature_id": "L8-F02",
+          "name": "Offline-enforced test isolation",
+          "status": "IMPLEMENTED",
+          "evidence": "tests/conftest.py session fixture sets JARVIS_OFFLINE and clears the probe cache; documented as recovering about a third of suite runtime"
+        },
+        {
+          "feature_id": "L8-F03",
+          "name": "Opt-in hardware/browser test markers",
+          "status": "IMPLEMENTED",
+          "evidence": "pyproject markers plus addopts; verified 16 hardware / 12 browser collected under explicit -m"
+        },
+        {
+          "feature_id": "L8-F04",
+          "name": "Latency measurement suites (print-not-assert)",
+          "status": "IMPLEMENTED",
+          "evidence": "test_latency.py, test_phone_latency.py, test_voice_hardware_latency.py; produced the 0.28 ms decision path and 196.75 ms barge-in figures"
+        },
+        {
+          "feature_id": "L8-F05",
+          "name": "Metrics engine with p50/p95",
+          "status": "IMPLEMENTED",
+          "evidence": "metrics.py 178 LOC; logs/metrics.json"
+        },
+        {
+          "feature_id": "L8-F06",
+          "name": "Benchmark harness with held-out rows and same-run baseline",
+          "status": "IMPLEMENTED",
+          "evidence": "evolve/benchmark.py 155 LOC; explicitly rejects comparing fresh measurements against a number written down last week"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "Test coverage percentage is entirely unknown - the tooling is not installed",
+        "No AI evaluation of any kind: no retrieval metrics, no generation metrics, no eval dataset, no judge",
+        "No automated regression gate (no CI to run one)",
+        "Observability has infrastructure but almost no data",
+        "No injection-defense test corpus despite injection defense being a headline capability",
+        "No load or soak testing"
+      ],
+      "critical_risks": [
+        "2069 passing tests create strong confidence that is not backed by a coverage number. High test count with unknown coverage is exactly the shape that hides an untested critical path.",
+        "The system's central claim - that it is an AI assistant - has zero AI evaluation behind it."
+      ]
+    },
+    {
+      "level_number": 9,
+      "level_name": "PRODUCTION_AND_SCALE",
+      "current_state": "MISSING",
+      "harsh_score": 22,
+      "implemented_feature_count": 3,
+      "partial_feature_count": 3,
+      "scaffolded_feature_count": 0,
+      "blocked_feature_count": 1,
+      "failed_feature_count": 0,
+      "missing_feature_count": 7,
+      "logical_component_count": 1,
+      "element_count": 3,
+      "confidence": "HIGH",
+      "distinct_parameters": [
+        {
+          "parameter": "deployment_readiness",
+          "status": "MISSING",
+          "score": 8,
+          "evidence": [
+            "3 PowerShell setup scripts exist: setup_phone_bridge.ps1, setup_whatsapp_mcp.ps1, open.ps1"
+          ],
+          "gaps": [
+            "no Dockerfile, no installer, no service definition, no packaged artifact has ever been built",
+            "pyproject declares no dependencies, so pip install . would produce a broken package",
+            "env_check.py reports NOT READY on the only machine it has ever run on"
+          ]
+        },
+        {
+          "parameter": "latency",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 55,
+          "evidence": [
+            "real measurements exist and are honest about their boundaries: decision path 0.28 ms p50 / 0.75 ms p99, entity resolution 0.056 ms, barge-in 196.75 ms p50 on the real sound card, windows.db recent(50) over 50k rows 1.26 ms, telemetry publish 6.7 us with 50 stalled subscribers",
+            "NEXT.md:1026 explicitly enumerates what the phone numbers EXCLUDE (STT, USB round trip, Android scheduler, carrier, the person answering)"
+          ],
+          "gaps": [
+            "no end-to-end latency has ever been measured, because that requires a live model",
+            "n=10 on the barge-in measurement, on a laptop with no realtime scheduling"
+          ]
+        },
+        {
+          "parameter": "throughput",
+          "status": "MISSING",
+          "score": 10,
+          "evidence": [],
+          "gaps": [
+            "never measured; no load test exists",
+            "single-user design means throughput was never a target - but it is therefore also unknown"
+          ]
+        },
+        {
+          "parameter": "cost_efficiency",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 60,
+          "evidence": [
+            "local-first architecture is cost-efficient by construction: local STT (faster-whisper), local embeddings, local LLM preferred for FAST tier",
+            "Completion carries tokens_in/tokens_out for provenance"
+          ],
+          "gaps": [
+            "no cost tracking, no budget, no per-task cost attribution",
+            "DEEP tier routes to cloud by policy, so planning cost is unbounded and unmonitored"
+          ]
+        },
+        {
+          "parameter": "caching",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 45,
+          "evidence": [
+            "24 caching sites across src/",
+            "the embedder probe cache is a documented fix for a real 3.0s-per-MemoryStore dual-stack timeout",
+            "the interaction graph is explicitly a hot cache in front of the durable timeline"
+          ],
+          "gaps": [
+            "ad hoc; no cache layer, no invalidation policy, no hit-rate measurement",
+            "no LLM response cache despite the model being the slowest component"
+          ]
+        },
+        {
+          "parameter": "scalability",
+          "status": "MISSING",
+          "score": 20,
+          "evidence": [
+            "windows.db query measured near-flat at 50k rows"
+          ],
+          "gaps": [
+            "MemoryStore.recall() is an O(n) Python-level cosine scan over all durable entries - it degrades linearly and memory.db is already 872KB with no bound",
+            "7 SQLite files with process-level locks; no connection pooling",
+            "no horizontal story of any kind"
+          ]
+        },
+        {
+          "parameter": "reliability",
+          "status": "IMPLEMENTED",
+          "score": 72,
+          "evidence": [
+            "graceful degradation is the system's strongest single property: missing microphone, missing key, missing adb, missing soundfile, missing torch each disable one surface and nothing else",
+            "failure is state not exception throughout (CommandResult, VerificationOutcome, Status)",
+            "recovery engine plus emergency stop plus durable interrupted-task resumption"
+          ],
+          "gaps": [
+            "no uptime data; the process has never run for a sustained period",
+            "no watchdog, no restart policy, no health endpoint consumed by anything"
+          ]
+        },
+        {
+          "parameter": "CI_CD",
+          "status": "MISSING",
+          "score": 0,
+          "evidence": [],
+          "gaps": [
+            "NO CI/CD EXISTS. No .github/, no .gitlab-ci.yml, no Jenkinsfile, no Dockerfile, no Makefile, no pre-commit config. Verified by directory scan.",
+            "no linter, no formatter, no type checker configured (no mypy/ruff/black config in pyproject)"
+          ]
+        },
+        {
+          "parameter": "disaster_recovery",
+          "status": "MISSING",
+          "score": 3,
+          "evidence": [],
+          "gaps": [
+            "NO GIT REMOTE. git remote -v returns empty. 23 commits exist only on this laptop.",
+            "18 modified files and 26 untracked paths are uncommitted RIGHT NOW. 39 untracked .py files hold 13374 LOC - 31% of the entire source tree - that has NEVER been committed, including whole packages: phone/ (3033 LOC), interaction/ (1674 LOC), notifications/ (984 LOC), phone_link/ (435 LOC), plus optimize/self_improve.py and optimize/experiment.py (1284 LOC) and 14 test modules",
+            "data/ and logs/ are gitignored, so 872KB of memory, 180KB of task history and the audit log have no copy anywhere",
+            "no backup, no snapshot, no export, no restore procedure"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L9-F01",
+          "name": "Graceful degradation under missing dependencies",
+          "status": "IMPLEMENTED",
+          "evidence": "verified live: soundfile absent, adb absent, LM Studio down, no API key - and the 2069-test suite still runs green"
+        },
+        {
+          "feature_id": "L9-F02",
+          "name": "Phone-bridge setup script",
+          "status": "IMPLEMENTED",
+          "evidence": "scripts/setup_phone_bridge.ps1"
+        },
+        {
+          "feature_id": "L9-F03",
+          "name": "Measured performance record with stated boundaries",
+          "status": "IMPLEMENTED",
+          "evidence": "NEXT.md latency tables; each number annotated with what it excludes"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "No CI/CD pipeline of any kind",
+        "No git remote - the entire project exists on one unbacked disk",
+        "No deployment artifact, installer, or service definition",
+        "No backup or disaster-recovery procedure",
+        "No linting, formatting, or type checking",
+        "No throughput, load, or soak testing",
+        "O(n) memory recall with no index and no bound"
+      ],
+      "critical_risks": [
+        "TOTAL-LOSS RISK. 43267 LOC of source, 25161 LOC of tests, 23 commits and roughly 1.1MB of accumulated personal data exist in exactly one location with no remote and no backup - and 31% of the source tree is not even in git. A disk failure, a bad rm, or a corrupted .git ends the project. This is the single highest-severity finding in this audit and it is not a code problem.",
+        "17 files with uncommitted modifications to security-relevant code (permissions/policy.py) are at risk from any accidental checkout or reset.",
+        "Nothing automatically verifies a change. The 2069-test safety net only exists when a human remembers to invoke it."
+      ]
+    },
+    {
+      "level_number": 10,
+      "level_name": "RESEARCH_AND_EXCELLENCE",
+      "current_state": "PARTIALLY_IMPLEMENTED",
+      "harsh_score": 58,
+      "implemented_feature_count": 7,
+      "partial_feature_count": 3,
+      "scaffolded_feature_count": 1,
+      "blocked_feature_count": 1,
+      "failed_feature_count": 0,
+      "missing_feature_count": 4,
+      "logical_component_count": 3,
+      "element_count": 10,
+      "confidence": "MEDIUM",
+      "distinct_parameters": [
+        {
+          "parameter": "research_depth",
+          "status": "IMPLEMENTED",
+          "score": 80,
+          "evidence": [
+            "NEXT.md is a 66946-byte engineering journal that records NEGATIVE results (the streaming cycle: 'measured, and mostly a negative result', ceiling about 23%) and publicly corrects its own overclaims (barge-in was quoted at 0.654 ms for the project's history; measured on real hardware at 196.75 ms, and the file says 'three hundred times slower than the figure this file has been quoting')",
+            "every measurement is annotated with n, method, and what it excludes",
+            "module docstrings argue design rationale rather than restating code"
+          ],
+          "gaps": [
+            "no external benchmark, no comparison against any published baseline or competing system"
+          ]
+        },
+        {
+          "parameter": "novelty",
+          "status": "IMPLEMENTED",
+          "score": 72,
+          "evidence": [
+            "the self-improvement governance model (4 explicit boundaries) is a genuinely original synthesis",
+            "structural prompt-injection boundary via unforgeable per-process nonce is stronger than the filter-based approach most production systems use",
+            "knowledge graph that structurally cannot accept a model-asserted fact without evidence"
+          ],
+          "gaps": [
+            "novelty is in engineering discipline rather than in algorithms; no new method is proposed"
+          ]
+        },
+        {
+          "parameter": "advanced_RAG",
+          "status": "MISSING",
+          "score": 8,
+          "evidence": [],
+          "gaps": [
+            "no hybrid retrieval, no reranking, no query transformation, no chunking, no citation, no corpus - see Level 5"
+          ]
+        },
+        {
+          "parameter": "graph_capability",
+          "status": "IMPLEMENTED",
+          "score": 70,
+          "evidence": [
+            "two independent graphs with different purposes: knowledge graph (entities, evidence-backed edges, bounded path search) and interaction graph (slot references, 0.0004 ms reads)",
+            "graph/people.py and graph/contacts.py add a social layer"
+          ],
+          "gaps": [
+            "no graph-based retrieval feeding the model (no GraphRAG); the graphs inform context but do not rank retrieval",
+            "deliberately shallow traversal - justified, but a ceiling"
+          ]
+        },
+        {
+          "parameter": "multimodal_capability",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 58,
+          "evidence": [
+            "four genuine modalities: screen (mss capture plus Windows-native OCR via winsdk, no external binary), audio (capture, VAD, wake word, STT, TTS, barge-in), phone (adb transport, telephony state, notifications), text (CLI, planner)",
+            "Capability.VISION is declared in the router's capability enum",
+            "perception/ is 2463 LOC with attention, governor, presence, screen_state, windows"
+          ],
+          "gaps": [
+            "no vision-capable provider is implemented or wired - VISION is declared but nothing serves it",
+            "no cross-modal fusion or joint reasoning; modalities are parallel inputs to a text context, not fused",
+            "screen.ocr_enabled defaults false in settings.yaml"
+          ]
+        },
+        {
+          "parameter": "self_improvement",
+          "status": "IMPLEMENTED",
+          "score": 82,
+          "evidence": [
+            "optimize/self_improve.py 623 LOC implements a closed loop that finds its own work, proves it, and auto-adopts only small safe wins",
+            "Boundary 1: the search space is a fixed library of proven-equivalent transforms over registered targets - no LLM-authored code",
+            "Boundary 2: adoption is a reversible in-memory registry swap returning an undo token; nothing writes source",
+            "Boundary 3: correctness is a floor, not the gradient - every candidate passes an equivalence oracle and a green test gate",
+            "Boundary 4: autonomous_enabled defaults False, and targets tagged send_message/place_call/money/file-deletion/security can NEVER auto-adopt regardless of the numbers",
+            "evolve/engine.py separately implements measured variant search with the deploy step deliberately removed and MAX_VARIANTS_PER_RUN=64 as an explicit visible refusal",
+            "test_self_improve.py, test_evolve.py, test_experiment.py, test_optimize_analyzer.py, test_routines.py"
+          ],
+          "gaps": [
+            "the loop has never been run against real accumulated telemetry - metrics.json holds one 10-second, 2-task sample",
+            "no evidence any self-adopted win has ever been measured in production use"
+          ]
+        },
+        {
+          "parameter": "experimental_framework",
+          "status": "IMPLEMENTED",
+          "score": 72,
+          "evidence": [
+            "optimize/experiment.py 661 LOC is a real experiment harness",
+            "evolve/gate.py encodes decision policy explicitly, e.g. MAX_LATENCY_RATIO=1.25x with the stated reason that two points of accuracy for double the latency is not an improvement in a system built for speed"
+          ],
+          "gaps": [
+            "no experiment registry or result database; findings live in markdown"
+          ]
+        },
+        {
+          "parameter": "technical_differentiation",
+          "status": "IMPLEMENTED",
+          "score": 74,
+          "evidence": [
+            "differentiators competitors generally lack: an unoverridable financial hard-deny; a structural rather than filter-based injection boundary; evidence-required knowledge edges; UNVERIFIABLE as a first-class outcome that is never reported as success; provider independence with a four-state failure taxonomy"
+          ],
+          "gaps": [
+            "none of it is demonstrable to a third party - no demo, no repo, no published artifact"
+          ]
+        },
+        {
+          "parameter": "research_readiness",
+          "status": "PARTIALLY_IMPLEMENTED",
+          "score": 42,
+          "evidence": [
+            "the measurement discipline and negative-result recording are publication-grade habits"
+          ],
+          "gaps": [
+            "no reproducible environment (no lockfile, no container)",
+            "no public repository - there is not even a git remote",
+            "no ablation studies, no baselines, no external validation"
+          ]
+        }
+      ],
+      "implemented_features": [
+        {
+          "feature_id": "L10-F01",
+          "name": "Governed autonomous self-improvement loop",
+          "status": "IMPLEMENTED",
+          "evidence": "optimize/self_improve.py 623 LOC with 4 enforced boundaries; test_self_improve.py"
+        },
+        {
+          "feature_id": "L10-F02",
+          "name": "Reversible runtime adoption with undo token",
+          "status": "IMPLEMENTED",
+          "evidence": "self_improve.py Boundary 2 - in-memory registry swap, no source edit"
+        },
+        {
+          "feature_id": "L10-F03",
+          "name": "Protected-capability exclusion from auto-adoption",
+          "status": "IMPLEMENTED",
+          "evidence": "self_improve.py Boundary 4 - send_message/place_call/money/file-deletion/security can never auto-adopt"
+        },
+        {
+          "feature_id": "L10-F04",
+          "name": "Measured variant search with deploy step removed",
+          "status": "IMPLEMENTED",
+          "evidence": "evolve/engine.py 166 LOC; MAX_VARIANTS_PER_RUN=64; SearchTooLarge"
+        },
+        {
+          "feature_id": "L10-F05",
+          "name": "Explicit evaluation gate policy",
+          "status": "IMPLEMENTED",
+          "evidence": "evolve/gate.py 186 LOC; Verdict/Ruling; MAX_LATENCY_RATIO=1.25x"
+        },
+        {
+          "feature_id": "L10-F06",
+          "name": "Experiment harness",
+          "status": "IMPLEMENTED",
+          "evidence": "optimize/experiment.py 661 LOC; test_experiment.py"
+        },
+        {
+          "feature_id": "L10-F07",
+          "name": "Behavioural analyzer that finds the loop its own work",
+          "status": "IMPLEMENTED",
+          "evidence": "optimize/analyzer.py 495 LOC; test_optimize_analyzer.py"
+        }
+      ],
+      "missing_or_weak_areas": [
+        "Advanced RAG is entirely absent",
+        "No vision provider despite a declared VISION capability",
+        "No cross-modal fusion",
+        "No external benchmark, baseline, or third-party-verifiable artifact"
+      ],
+      "critical_risks": [
+        "The self-improvement loop's safety rests on boundaries that are enforced in code and tested - but it has never run against real telemetry, so its behaviour under real data is unobserved."
+      ]
+    }
+  ],
+  "cross_cutting": {
+    "critical_failures": [
+      "No git remote and no backup: 43267 LOC, 23 commits and roughly 1.1MB of personal data exist in exactly one unbacked location, with 18 files modified and 13374 LOC across 39 files never committed at all.",
+      "No model provider reachable: the primary user flow cannot execute in the current environment.",
+      "No CI/CD: nothing automatically runs the 2069-test safety net.",
+      "HUD WebSocket has no Origin validation, so any visited web page can read the assistant's live telemetry stream.",
+      "Test coverage is unmeasured and unmeasurable - the tooling is not installed."
+    ],
+    "most_important_missing_capabilities": [
+      "Backup / remote / disaster recovery",
+      "Continuous integration",
+      "AI evaluation (retrieval and generation metrics, eval dataset)",
+      "Coverage measurement",
+      "Reranking, hybrid retrieval, query transformation",
+      "Accessibility",
+      "Database schema migrations",
+      "Vector index for memory recall",
+      "Encryption at rest for personal data",
+      "Vision provider for the declared VISION capability"
+    ],
+    "technical_debt": [
+      "src/jarvis/agents/ and src/jarvis/orchestrator/ are empty package directories from an abandoned design",
+      "PriorityScheduler is fully built and tested but called by nothing in src/",
+      "soundfile is declared in requirements.txt, is not installed, and three modules carry workaround code for its absence",
+      "pyproject.toml declares zero dependencies while requirements.txt declares 25, all unpinned",
+      "280 of 422 exception handlers catch bare Exception",
+      "7 independent SQLite schemas with no migration story",
+      "settings.yaml declares four agents, three permanently disabled",
+      "18 modified files plus 13374 LOC across 39 untracked .py files - the four newest subsystems are outside version control entirely"
+    ],
+    "security_risks": [
+      "HUD WebSocket lacks Origin validation - cross-origin WebSocket read of live assistant telemetry from any web page (WebSockets bypass same-origin policy; loopback binding does not help)",
+      "Window titles reach the planner prompt UNFENCED via perception/runtime.py:186 -> timeline -> context/engine.py:145, defeating the untrusted boundary for attacker-controllable text",
+      "context.relevant_memories are rendered unfenced (context/engine.py:131) - latent RAG-poisoning path if any observed content is ever persisted as a durable memory entry",
+      "trusted_automation set to place_call and send_message removes the human from two ALWAYS_CONFIRM capabilities (documented, operator-authorised, reversible by emptying the list)",
+      "7 databases of contacts, window titles and activity history stored unencrypted",
+      "No authentication on any surface",
+      "audit.log has no rotation and no tamper-evidence"
+    ],
+    "performance_risks": [
+      "MemoryStore.recall() is an O(n) Python-level cosine scan with no index; memory.db is 872KB and unbounded",
+      "End-to-end latency has never been measured because no model has ever answered",
+      "A 1MB three.js HUD bundle runs continuously on a 6GB-GPU laptop alongside the assistant, with render cost unmeasured",
+      "No LLM response cache despite the model being the slowest component",
+      "SQLite process-level locks across 7 databases with no pooling"
+    ],
+    "architecture_weaknesses": [
+      "Two empty package directories mark an orchestrator design that was replaced but not removed",
+      "Overlapping responsibility between memory.db timeline and interactions.db slots (documented as a deliberate hot cache, but it is duplication with no reconciliation)",
+      "The multi-agent capability declared in settings.yaml has no implementation behind it",
+      "Configuration is read via stringly-typed dotted paths with no schema validation",
+      "Dead code path: PriorityScheduler"
+    ],
+    "top_10_improvements": [
+      {
+        "rank": 1,
+        "action": "Create a private git remote and push. Commit the in-flight work first: 18 modified files plus 39 untracked .py files totalling 13374 LOC.",
+        "why": "Eliminates the highest-severity risk in this audit - total, unrecoverable loss - and costs about ten minutes. NEXT.md has carried 'Pushing to GitHub (still not done)' as an open item for weeks.",
+        "level": 9,
+        "effort": "XS",
+        "impact": "CRITICAL"
+      },
+      {
+        "rank": 2,
+        "action": "Add a backup for data/ and logs/ (scheduled copy or encrypted archive).",
+        "why": "872KB of accumulated memory, 180KB of task history and the audit log are gitignored by design and therefore excluded from fix #1. They are irreplaceable and currently single-copy.",
+        "level": 9,
+        "effort": "XS",
+        "impact": "CRITICAL"
+      },
+      {
+        "rank": 3,
+        "action": "Add GitHub Actions CI running the 2069-test suite on every push.",
+        "why": "The safety net exists but only fires when a human remembers. This converts an excellent test suite into an actual guarantee.",
+        "level": 9,
+        "effort": "S",
+        "impact": "HIGH"
+      },
+      {
+        "rank": 4,
+        "action": "Install pytest-cov and publish a coverage number.",
+        "why": "2069 tests with unknown coverage is the exact shape that hides an untested critical path. Cheapest way to convert confidence into evidence.",
+        "level": 8,
+        "effort": "XS",
+        "impact": "HIGH"
+      },
+      {
+        "rank": 5,
+        "action": "Fence context.recent_events and context.relevant_memories in context/engine.py, as screen_observation already is.",
+        "why": "Closes a confirmed hole in an otherwise excellent trust boundary: window titles are attacker-controllable and currently reach the planner prompt unfenced. The fence() helper already exists; this is a few lines.",
+        "level": 7,
+        "effort": "XS",
+        "impact": "HIGH"
+      },
+      {
+        "rank": 6,
+        "action": "Add Origin validation (and ideally a shared token) to the HUD WebSocket.",
+        "why": "WebSockets are not subject to same-origin policy, so 127.0.0.1 binding does not prevent any visited web page from reading the live telemetry stream.",
+        "level": 7,
+        "effort": "XS",
+        "impact": "HIGH"
+      },
+      {
+        "rank": 7,
+        "action": "Clear the model blocker - start LM Studio with a chat model, or add one API key.",
+        "why": "Levels 2, 4 and 5 are unverifiable until a model answers. It is also NEXT.md's own #1 next step. Nothing about planning, reasoning or end-to-end latency can be claimed before this.",
+        "level": 4,
+        "effort": "XS",
+        "impact": "CRITICAL"
+      },
+      {
+        "rank": 8,
+        "action": "Build a small evaluation set - 50 labelled requests with expected plans, and 30 memory queries with expected recalls - and report task success rate and recall@k.",
+        "why": "The system has zero AI evaluation. Without it, no claim about intelligence is falsifiable, and the self-improvement loop has no objective to optimise against.",
+        "level": 8,
+        "effort": "M",
+        "impact": "HIGH"
+      },
+      {
+        "rank": 9,
+        "action": "Pin dependencies (lockfile or ==), reconcile requirements.txt with pyproject, and either install soundfile or remove it.",
+        "why": "A clean install has never been proven to work on any second machine; the declared dependency set already disagrees with the installed one.",
+        "level": 1,
+        "effort": "S",
+        "impact": "MEDIUM"
+      },
+      {
+        "rank": 10,
+        "action": "Add a schema_version column and a migration path to the 7 stores; delete the two empty package directories and either wire PriorityScheduler or remove it.",
+        "why": "Removes the debt that will make the next schema change destructive, and stops dead code from reading as capability.",
+        "level": 3,
+        "effort": "M",
+        "impact": "MEDIUM"
+      }
+    ]
+  },
+  "evidence_map": {
+    "test_execution": "PYTHONPATH=src python -m pytest tests -q -> '2069 passed, 28 deselected in 70.75s', exit 0, run 2026-09-22",
+    "marker_collection": "pytest -m hardware --collect-only -> 16/2097; pytest -m browser --collect-only -> 12/2097",
+    "runtime_readiness": "PYTHONPATH=src python tests/env_check.py -> '[OK] microphone available', '[FAIL] LM Studio not reachable', '[FAIL] OPENAI_API_KEY missing', 'NOT READY'",
+    "model_provider_probe": "urllib GET http://localhost:1234/v1/models -> WinError 10061 connection refused",
+    "tool_catalog": "PYTHONPATH=src python tests/catalog_check.py -> '38 tools registered across 7 categories', 5 requiring confirmation",
+    "source_size": "find src -name '*.py' | wc -l -> 188; cat | wc -l -> 43267",
+    "test_size": "ls tests/*.py | wc -l -> 91; cat | wc -l -> 25161",
+    "secret_scan": "regex scan for sk-*/AIza*/inline api_key across src/ and config/ -> 0 hits; git ls-files -> .env untracked",
+    "dependency_probe": "importlib.util.find_spec over 24 declared/expected deps -> 23 present, soundfile absent",
+    "persistence": "ls -la data/ -> 7 .db files, memory.db 872448 bytes; logs/audit.log 26219 bytes with verified JSONL execution records from 2026-09-10T01:24",
+    "vcs_state": "git remote -v -> empty; git rev-list --count HEAD -> 23; git status --porcelain -> 18 modified, 26 untracked paths; git ls-files --others -> 39 untracked .py files totalling 13374 LOC (31% of the source tree, never committed); git diff --numstat -> +949/-16 in tracked files; branch master",
+    "cicd_scan": "directory scan for .github/.gitlab-ci/Jenkinsfile/Dockerfile/Makefile/pre-commit -> none found",
+    "coverage_tooling": "importlib.util.find_spec('pytest_cov') -> None; find_spec('coverage') -> None",
+    "advanced_rag_scan": "grep -rniE 'rerank|bm25|hybrid.retriev|cross.encoder|query.expansion|query.transform|hyde' src/ -> 0 matches",
+    "injection_boundary": "perception/untrusted.py read in full; fence() call sites enumerated at screen.py:523, answer.py:93, summarize.py:98, apps/tools.py:191",
+    "injection_gap": "context/engine.py:131-134 (memories) and :144-148 (events) render unfenced; perception/runtime.py:186 sources event subject from world.screen.summary()",
+    "hud_frontend": "ui/app/dist/assets/index-BYFZJzxR.js 1011248 bytes built 2026-09-16; 7 source files, 739 LOC JSX plus 636 LOC CSS; a11y attribute count = 1",
+    "historical_measurements": "NEXT.md 66946 bytes: barge-in correction table (0.654ms faked vs 196.75ms real), phone decision-path table (0.28ms p50 / 0.75ms p99), telemetry publish 6.7us, windows.db 50k rows 1.26ms"
+  },
+  "confidence_by_level": {
+    "1": "HIGH",
+    "2": "HIGH",
+    "3": "HIGH",
+    "4": "MEDIUM",
+    "5": "MEDIUM",
+    "6": "MEDIUM",
+    "7": "HIGH",
+    "8": "HIGH",
+    "9": "HIGH",
+    "10": "MEDIUM"
+  },
+  "overall_confidence": "HIGH",
+  "confidence_note": "HIGH for structure, security, data and quality (direct source reading plus a live 2069-test run and live runtime probes). MEDIUM for AI, advanced intelligence, UX and research, because no model provider, no phone and no browser session were exercised - those levels are verified as CODE, not as BEHAVIOUR.",
+  "unverified_or_unknown": [
+    "Test coverage percentage - UNKNOWN (tooling absent)",
+    "End-to-end task success rate with a live model - UNVERIFIED",
+    "Retrieval quality (recall@k / MRR / nDCG) - UNVERIFIED (no metric exists)",
+    "HUD frame rate and GPU cost - UNVERIFIED (never measured, stated as such in NEXT.md)",
+    "Real phone hardware behaviour: dial latency, call-state reporting, notification formats - UNVERIFIED (no adb, no device)",
+    "Browser tool correctness - UNVERIFIED in this audit (12 opt-in tests not run)",
+    "Behaviour of the self-improvement loop against real telemetry - UNVERIFIED",
+    "Clean-install reproducibility on a second machine - UNVERIFIED"
+  ],
+  "feature_inventory": {
+    "partial_features": [
+      {
+        "id": "P01",
+        "level": 1,
+        "name": "Dependency manifest integrity",
+        "detail": "soundfile declared but absent; zero pinning; pyproject and requirements disagree"
+      },
+      {
+        "id": "P02",
+        "level": 1,
+        "name": "Runtime bootstrap",
+        "detail": "initialize() returns False - no model provider reachable"
+      },
+      {
+        "id": "P03",
+        "level": 2,
+        "name": "End-to-end planner-driven execution",
+        "detail": "exercised against fake providers only; last real run 2026-09-10"
+      },
+      {
+        "id": "P04",
+        "level": 2,
+        "name": "Browser and app tool integration",
+        "detail": "12 opt-in tests, deselected by default, not run in this audit"
+      },
+      {
+        "id": "P05",
+        "level": 2,
+        "name": "Desktop control correctness against the real OS",
+        "detail": "16 hardware tests, run exactly once on 2026-09-16"
+      },
+      {
+        "id": "P06",
+        "level": 3,
+        "name": "Schema quality",
+        "detail": "7 schemas, no migration, no version column, no FK enforcement"
+      },
+      {
+        "id": "P07",
+        "level": 3,
+        "name": "Retrieval foundation",
+        "detail": "O(n) Python cosine scan; no vector index, no ANN, no FTS5"
+      },
+      {
+        "id": "P08",
+        "level": 4,
+        "name": "Embedding quality",
+        "detail": "hashed bag-of-words is the active backend; word order discarded"
+      },
+      {
+        "id": "P09",
+        "level": 4,
+        "name": "Retrieval quality",
+        "detail": "top-k hardcoded at 2 and 3; zero metrics"
+      },
+      {
+        "id": "P10",
+        "level": 4,
+        "name": "Reasoning quality",
+        "detail": "unmeasurable - no model answers; no plan-quality benchmark exists"
+      },
+      {
+        "id": "P11",
+        "level": 5,
+        "name": "Agent capability",
+        "detail": "single agent; no delegation, no sub-agents, no shared scratchpad"
+      },
+      {
+        "id": "P12",
+        "level": 5,
+        "name": "Adaptive-behaviour effectiveness",
+        "detail": "taste, habits, predict and reflex all run; none shown to improve an outcome"
+      },
+      {
+        "id": "P13",
+        "level": 6,
+        "name": "UX quality",
+        "detail": "no frame rate ever measured; no user testing"
+      },
+      {
+        "id": "P14",
+        "level": 6,
+        "name": "Responsiveness",
+        "detail": "component spans measured; end-to-end never measured"
+      },
+      {
+        "id": "P15",
+        "level": 6,
+        "name": "HUD panel data fidelity",
+        "detail": "'every panel showing real data' is a commit claim with no test behind it"
+      },
+      {
+        "id": "P16",
+        "level": 7,
+        "name": "Authorization",
+        "detail": "actions authorized, actors never; trusted_automation lifts two always-confirm capabilities"
+      },
+      {
+        "id": "P17",
+        "level": 7,
+        "name": "Secret management",
+        "detail": "dotenv only; no keyring, no encryption at rest"
+      },
+      {
+        "id": "P18",
+        "level": 8,
+        "name": "Unit test coverage",
+        "detail": "count is excellent; coverage is UNKNOWN and the tooling to find out is absent"
+      },
+      {
+        "id": "P19",
+        "level": 8,
+        "name": "Integration test coverage",
+        "detail": "real cross-component suites; none uses a live model provider"
+      },
+      {
+        "id": "P20",
+        "level": 8,
+        "name": "Observability",
+        "detail": "infrastructure present, holding a 10-second, 2-task sample"
+      },
+      {
+        "id": "P21",
+        "level": 9,
+        "name": "Latency characterisation",
+        "detail": "in-process spans only; the dominant terms are explicitly excluded and unmeasured"
+      },
+      {
+        "id": "P22",
+        "level": 9,
+        "name": "Cost efficiency",
+        "detail": "local-first by construction; zero cost tracking or attribution"
+      },
+      {
+        "id": "P23",
+        "level": 9,
+        "name": "Caching",
+        "detail": "24 ad-hoc sites; no layer, no invalidation policy, no hit rate"
+      },
+      {
+        "id": "P24",
+        "level": 10,
+        "name": "Multimodal capability",
+        "detail": "four real modalities, zero fusion, and a declared VISION capability nothing serves"
+      },
+      {
+        "id": "P25",
+        "level": 10,
+        "name": "Research readiness",
+        "detail": "publication-grade habits, no reproducible environment, no public artifact"
+      },
+      {
+        "id": "P26",
+        "level": 10,
+        "name": "Self-improvement loop under real data",
+        "detail": "boundaries enforced and tested; behaviour against real telemetry unobserved"
+      }
+    ],
+    "scaffolded_features": [
+      {
+        "id": "S01",
+        "level": 2,
+        "name": "PriorityScheduler (P0-P4)",
+        "detail": "Built, tested, reached by nothing in src/. A grep for 'PriorityScheduler(' finds only tests/."
+      },
+      {
+        "id": "S02",
+        "level": 5,
+        "name": "Multi-agent orchestration",
+        "detail": "src/jarvis/agents/ and src/jarvis/orchestrator/ are empty directories (0 LOC). settings.yaml declares four agents; three are enabled:false with no implementation."
+      },
+      {
+        "id": "S03",
+        "level": 10,
+        "name": "Capability.VISION",
+        "detail": "Declared in the router capability enum. No vision-capable provider implements or is wired to it."
+      }
+    ],
+    "blocked_features": [
+      {
+        "id": "B01",
+        "level": 2,
+        "name": "Planner-driven task execution",
+        "blocked_on": "no model provider reachable",
+        "clears_when": "LM Studio serves a chat model or one API key is set"
+      },
+      {
+        "id": "B02",
+        "level": 4,
+        "name": "Model integration",
+        "blocked_on": "LM Studio refused on :1234; no OPENAI/ANTHROPIC/OPENROUTER key in .env or environment",
+        "clears_when": "any one provider becomes reachable"
+      },
+      {
+        "id": "B03",
+        "level": 4,
+        "name": "Deep-tier reasoning",
+        "blocked_on": "DEEP tier routes to cloud by policy and there is no cloud credential",
+        "clears_when": "a cloud key is set, or the tier policy is changed deliberately"
+      },
+      {
+        "id": "B04",
+        "level": 9,
+        "name": "Deployment",
+        "blocked_on": "env_check NOT READY; pyproject declares no dependencies; no artifact ever built",
+        "clears_when": "dependencies are declared and a build is attempted"
+      },
+      {
+        "id": "B05",
+        "level": 10,
+        "name": "Phone subsystem end to end",
+        "blocked_on": "adb not on PATH and no device attached, so the 4 phone tools never register",
+        "clears_when": "adb is installed and a handset is attached - 3033 LOC is software-verified, hardware-unverified"
+      }
+    ],
+    "missing_features": [
+      {
+        "id": "M01",
+        "level": 1,
+        "name": "Dependency lockfile / version pinning",
+        "detail": "every constraint is >=; no lock of any kind"
+      },
+      {
+        "id": "M02",
+        "level": 1,
+        "name": "Reproducible environment",
+        "detail": "no virtualenv, no container; runs against system Python 3.12.10"
+      },
+      {
+        "id": "M03",
+        "level": 1,
+        "name": "Distributable package artifact",
+        "detail": "never built; pyproject would produce a dependency-less package"
+      },
+      {
+        "id": "M04",
+        "level": 2,
+        "name": "Multi-turn dialogue manager",
+        "detail": "each request planned in isolation apart from a 4-turn conversation slice"
+      },
+      {
+        "id": "M05",
+        "level": 2,
+        "name": "Multi-agent orchestration implementation",
+        "detail": "declared in config; two empty packages where it was designed to live"
+      },
+      {
+        "id": "M06",
+        "level": 3,
+        "name": "Schema migration system",
+        "detail": "7 schemas, no upgrade path, no version column"
+      },
+      {
+        "id": "M07",
+        "level": 3,
+        "name": "Data backup mechanism",
+        "detail": "data/ gitignored; single copy of 1.1MB of irreplaceable state"
+      },
+      {
+        "id": "M08",
+        "level": 3,
+        "name": "Vector or full-text index",
+        "detail": "no ANN, no FTS5; brute-force scan only"
+      },
+      {
+        "id": "M09",
+        "level": 3,
+        "name": "Document / corpus ingestion",
+        "detail": "no chunker, no loader, no corpus table"
+      },
+      {
+        "id": "M10",
+        "level": 4,
+        "name": "RAG corpus and chunking",
+        "detail": "retrieval is over the assistant's own memory entries only"
+      },
+      {
+        "id": "M11",
+        "level": 4,
+        "name": "Citation and grounding attribution",
+        "detail": "answers carry no source reference"
+      },
+      {
+        "id": "M12",
+        "level": 4,
+        "name": "Hallucination rate measurement",
+        "detail": "four structural controls, zero evaluation of their effect"
+      },
+      {
+        "id": "M13",
+        "level": 4,
+        "name": "Prompt versioning and regression",
+        "detail": "no prompt variant comparison of any kind"
+      },
+      {
+        "id": "M14",
+        "level": 5,
+        "name": "Hybrid retrieval",
+        "detail": "grep across src/ returns 0 matches"
+      },
+      {
+        "id": "M15",
+        "level": 5,
+        "name": "Reranking",
+        "detail": "grep across src/ returns 0 matches; top-k in raw similarity order"
+      },
+      {
+        "id": "M16",
+        "level": 5,
+        "name": "Query transformation",
+        "detail": "grep across src/ returns 0 matches; the user string is embedded as typed"
+      },
+      {
+        "id": "M17",
+        "level": 6,
+        "name": "Accessibility",
+        "detail": "1 a11y attribute across 739 LOC of JSX"
+      },
+      {
+        "id": "M18",
+        "level": 6,
+        "name": "Frontend test suite",
+        "detail": "zero tests against 1560 LOC of frontend source"
+      },
+      {
+        "id": "M19",
+        "level": 6,
+        "name": "Frame-rate / render measurement",
+        "detail": "a continuously-rendering 1MB three.js bundle with unmeasured GPU cost"
+      },
+      {
+        "id": "M20",
+        "level": 7,
+        "name": "Authentication",
+        "detail": "no token, session or credential on any surface"
+      },
+      {
+        "id": "M21",
+        "level": 7,
+        "name": "WebSocket Origin validation",
+        "detail": "loopback binding does not mitigate cross-origin WebSocket reads"
+      },
+      {
+        "id": "M22",
+        "level": 7,
+        "name": "Encryption at rest",
+        "detail": "7 databases of personal data in plaintext on disk"
+      },
+      {
+        "id": "M23",
+        "level": 7,
+        "name": "Audit log rotation and tamper evidence",
+        "detail": "append-only by convention; unbounded growth"
+      },
+      {
+        "id": "M24",
+        "level": 8,
+        "name": "Coverage measurement",
+        "detail": "pytest-cov and coverage both absent from the interpreter"
+      },
+      {
+        "id": "M25",
+        "level": 8,
+        "name": "Evaluation dataset",
+        "detail": "no labelled queries, golden answers, or task-success set"
+      },
+      {
+        "id": "M26",
+        "level": 8,
+        "name": "Retrieval metrics",
+        "detail": "no recall@k, MRR or nDCG anywhere"
+      },
+      {
+        "id": "M27",
+        "level": 8,
+        "name": "Generation metrics",
+        "detail": "no faithfulness, groundedness or judge evaluation"
+      },
+      {
+        "id": "M28",
+        "level": 8,
+        "name": "Injection-defense test corpus",
+        "detail": "injection defense is a headline capability with no adversarial test set"
+      },
+      {
+        "id": "M29",
+        "level": 8,
+        "name": "Load and soak testing",
+        "detail": "the process has never run for a sustained period"
+      },
+      {
+        "id": "M30",
+        "level": 9,
+        "name": "CI pipeline",
+        "detail": "nothing automatically runs the 2069-test suite"
+      },
+      {
+        "id": "M31",
+        "level": 9,
+        "name": "Git remote",
+        "detail": "git remote -v is empty; 23 commits on one disk"
+      },
+      {
+        "id": "M32",
+        "level": 9,
+        "name": "Deployment artifact / installer",
+        "detail": "no Dockerfile, installer or service definition"
+      },
+      {
+        "id": "M33",
+        "level": 9,
+        "name": "Disaster-recovery procedure",
+        "detail": "no snapshot, export or restore path"
+      },
+      {
+        "id": "M34",
+        "level": 9,
+        "name": "Linter, formatter, type checker",
+        "detail": "no ruff, black or mypy configuration in pyproject"
+      },
+      {
+        "id": "M35",
+        "level": 9,
+        "name": "Throughput measurement",
+        "detail": "never measured; no load test exists"
+      },
+      {
+        "id": "M36",
+        "level": 9,
+        "name": "LLM response cache",
+        "detail": "no cache in front of the slowest component in the system"
+      },
+      {
+        "id": "M37",
+        "level": 10,
+        "name": "Vision provider",
+        "detail": "VISION declared in the capability enum; nothing serves it"
+      },
+      {
+        "id": "M38",
+        "level": 10,
+        "name": "Cross-modal fusion",
+        "detail": "four modalities as parallel text inputs, never jointly reasoned over"
+      },
+      {
+        "id": "M39",
+        "level": 10,
+        "name": "External benchmark or baseline",
+        "detail": "no comparison against any published system"
+      },
+      {
+        "id": "M40",
+        "level": 10,
+        "name": "Graph-ranked retrieval (GraphRAG)",
+        "detail": "two graphs inform context; neither ranks retrieval"
+      }
+    ],
+    "logical_component_inventory": [
+      {
+        "level": 1,
+        "components": [
+          "Configuration loader",
+          "Logging bootstrap",
+          "Package / build system",
+          "Application bootstrap"
+        ]
+      },
+      {
+        "level": 2,
+        "components": [
+          "Tool registry & catalog",
+          "Planner",
+          "Task engine",
+          "Action engine",
+          "Verifier",
+          "Recovery engine",
+          "CLI surface",
+          "Calibration engine",
+          "Automation engine",
+          "Workflow recorder / replayer",
+          "Voice runtime",
+          "Desktop control layer"
+        ]
+      },
+      {
+        "level": 3,
+        "components": [
+          "Memory store",
+          "Embedding layer",
+          "Knowledge graph",
+          "Interaction graph",
+          "Contact / people graph",
+          "Notification pipeline",
+          "Context engine",
+          "Taste model"
+        ]
+      },
+      {
+        "level": 4,
+        "components": [
+          "Model router",
+          "Provider adapter set",
+          "Perception runtime",
+          "Screen perception",
+          "Prediction engine"
+        ]
+      },
+      {
+        "level": 5,
+        "components": [
+          "Fast-path intent router",
+          "Reflex arc",
+          "Phone bridge",
+          "Phone protocol / transport",
+          "Parallel / priority scheduler",
+          "Skills lifecycle"
+        ]
+      },
+      {
+        "level": 6,
+        "components": [
+          "HUD backend (hub + server)",
+          "HUD renderer",
+          "Electron shell"
+        ]
+      },
+      {
+        "level": 7,
+        "components": [
+          "Permission policy",
+          "Financial guard",
+          "Form / PII guard",
+          "Untrusted-content boundary",
+          "Audit log"
+        ]
+      },
+      {
+        "level": 8,
+        "components": [
+          "Test harness",
+          "Metrics engine",
+          "Benchmark harness"
+        ]
+      },
+      {
+        "level": 9,
+        "components": [
+          "Operational scripts"
+        ]
+      },
+      {
+        "level": 10,
+        "components": [
+          "Self-improvement loop",
+          "Evolution engine",
+          "Experiment harness"
+        ]
+      }
+    ]
+  }
+}
