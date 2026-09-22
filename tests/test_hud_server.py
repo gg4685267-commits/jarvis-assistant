@@ -8,6 +8,7 @@ because that is the only property of a HUD that can hurt the assistant.
 from __future__ import annotations
 
 import asyncio
+import statistics
 import time
 
 import pytest
@@ -310,26 +311,49 @@ async def test_a_dead_watcher_cannot_slow_the_engine(tmp_path):
 
     A subscriber that never reads fills its queue and is then dropped from.
     The turn must cost the same as it does with nobody watching.
+
+    **Sampling is interleaved and paired**, the same technique
+    `optimize/experiment.py` uses and for the same reason: running all of A and
+    then all of B confounds the effect with whatever drifted in between - cache
+    state, GC, the OS deciding to do something else. Alternating the conditions
+    cancels that drift, and a median rather than a mean stops one scheduling
+    spike deciding the outcome.
+
+    The earlier form asserted `watched < unwatched + 2.0` across two sequential
+    runs and failed about one run in five on an idle machine. A 2 ms absolute
+    margin around a sub-millisecond operation is a comparison between two
+    samples of noise. The bound below is deliberately loose, because what is
+    being defended is "watchers do not change the order of magnitude of a turn",
+    not any particular number of microseconds - and the measurement, printed
+    under -s, is the real deliverable.
     """
-    hub = TelemetryHub(queue_size=2)
-    engine = build_engine(tmp_path, telemetry=hub)
+    watched_hub = TelemetryHub(queue_size=2)
+    quiet_hub = TelemetryHub()
+    engine = build_engine(tmp_path, telemetry=watched_hub)
     for _ in range(25):
-        hub.subscribe()                      # none of them will ever read
+        watched_hub.subscribe()              # none of them will ever read
 
-    started = time.perf_counter()
-    for _ in range(20):
-        await engine.execute("open chrome", context="", use_context_engine=False)
-    watched = (time.perf_counter() - started) / 20 * 1000
+    watched_samples: list[float] = []
+    unwatched_samples: list[float] = []
+    for _ in range(30):
+        for hub, samples in ((watched_hub, watched_samples),
+                             (quiet_hub, unwatched_samples)):
+            engine.telemetry = hub
+            started = time.perf_counter()
+            await engine.execute(
+                "open chrome", context="", use_context_engine=False
+            )
+            samples.append((time.perf_counter() - started) * 1000)
 
-    engine.telemetry = TelemetryHub()        # nobody watching
-    started = time.perf_counter()
-    for _ in range(20):
-        await engine.execute("open chrome", context="", use_context_engine=False)
-    unwatched = (time.perf_counter() - started) / 20 * 1000
+    watched = statistics.median(watched_samples)
+    unwatched = statistics.median(unwatched_samples)
 
-    print(f"\nturn watched by 25 dead clients: {watched:.3f} ms")
-    print(f"turn with nobody watching:       {unwatched:.3f} ms")
-    assert watched < unwatched + 2.0, "watchers measurably slowed the engine"
+    print(f"\nturn watched by 25 dead clients: {watched:.3f} ms (median of 30)")
+    print(f"turn with nobody watching:       {unwatched:.3f} ms (median of 30)")
+    assert watched < unwatched * 2.0 + 2.0, (
+        "25 dead watchers changed the order of magnitude of a turn: "
+        f"{watched:.3f} ms vs {unwatched:.3f} ms"
+    )
 
 
 @pytest.mark.asyncio
