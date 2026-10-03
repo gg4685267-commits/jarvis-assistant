@@ -10,7 +10,10 @@
     "dev": "concurrently -k \"npm:dev:vite\" \"npm:dev:electron\"",
     "build": "vite build",
     "preview": "vite preview",
-    "start": "electron ../main.js"
+    "start": "electron ../main.js",
+    "dev:electron:island": "wait-on tcp:5173 && electron ../main.js --shell=island",
+    "island": "concurrently -k \"npm:dev:vite\" \"npm:dev:electron:island\"",
+    "start:island": "electron ../main.js --shell=island"
   },
   "dependencies": {
     "@react-spring/three": "^9.7.5",

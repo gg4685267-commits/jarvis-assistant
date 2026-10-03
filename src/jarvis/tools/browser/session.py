@@ -49,7 +49,8 @@ class BrowserSession:
             ) from e
 
         self.profile_dir.mkdir(parents=True, exist_ok=True)
-        self._playwright = await async_playwright().start()
+        if self._playwright is None:  # warm_driver() may have started it already
+            self._playwright = await async_playwright().start()
 
         try:
             self._context = await self._playwright.chromium.launch_persistent_context(
@@ -64,6 +65,25 @@ class BrowserSession:
 
         self.logger.info(f"Browser started (profile: {self.profile_dir})")
         return self._context
+
+    async def warm_driver(self) -> bool:
+        """Start only the automation driver - no browser, no window.
+
+        The driver is the larger half of a cold start here (measured 4.9 s
+        against 2.4 s for Chromium itself), and starting it shows nothing on
+        screen, so it is safe to do on a guess: if the browser is never
+        needed, the cost was an idle background process. Returns True when the
+        driver is (now) running.
+        """
+        if self._playwright is not None:
+            return True
+        try:
+            from playwright.async_api import async_playwright
+        except ImportError:
+            return False
+        self._playwright = await async_playwright().start()
+        self.logger.info("Browser driver warmed (no window opened)")
+        return True
 
     async def page(self):
         """The active page, creating one if the browser has none."""

@@ -52,6 +52,24 @@ class WorldState:
         }
 
 
+def redact_focus(text: str, keep_process: bool = True) -> str:
+    """Apply `windows.DEFAULT_REDACTIONS` to a "process - title" string.
+
+    FocusTracker already drops sensitive titles before writing windows.db,
+    but this path wrote the raw "process - title" into the memory timeline -
+    so a password-manager or banking window title was kept here even though
+    it was redacted there. Same patterns, same rule: keep the process, drop
+    the title. Text with no process part is dropped entirely.
+    """
+    from .windows import DEFAULT_REDACTIONS
+
+    if not any(pattern.search(text or "") for pattern in DEFAULT_REDACTIONS):
+        return text
+    if keep_process and " - " in text:
+        return text.split(" - ", 1)[0]
+    return "[redacted]"
+
+
 class PerceptionRuntime:
     """Keeps world-state fresh, cheaply, and publishes what matters."""
 
@@ -183,10 +201,11 @@ class PerceptionRuntime:
                  "app": self.world.screen.active_app if self.world.screen else None},
             )
             if delta.application_changed:
+                summary = self.world.screen.summary() if self.world.screen else "unknown"
                 self._record(
                     "app_focus",
-                    self.world.screen.summary() if self.world.screen else "unknown",
-                    delta.describe(),
+                    redact_focus(summary),
+                    redact_focus(delta.describe(), keep_process=False),
                 )
 
         for handler in list(self._subscribers):

@@ -172,3 +172,63 @@ def test_decision_reason_explains_the_refusal(router: FastPathRouter):
     decision = router.route("message rahul that hi")
     assert "ambiguous" in decision.reason
     assert "rahul" in decision.reason
+
+
+# ---- natural English and Hinglish phrasings (2026-10-03) --------------------------
+#
+# Real transcripts from the Hinglish speech benchmark that classified as UNKNOWN
+# and went to the planner: "send a message to X saying Y" and the Hinglish
+# "X ko message bhejo ki Y". The body must survive exactly as spoken.
+
+
+@pytest.mark.parametrize(
+    "text, person, message",
+    [
+        ("send a message to Rahul saying I will be late", "rahul", "I will be late"),
+        ("Jarvis send a message to Rahul saying, I will be late.", "rahul", "I will be late."),
+        ("send message to rahul that the build is green", "rahul", "the build is green"),
+        ("send a whatsapp message to Rahul saying hi", "rahul", "hi"),
+        ("Rahul ko message bhejo ki main late ho jaunga", "rahul", "main late ho jaunga"),
+        ("rahul ko message bhej do ki main aa raha hoon", "rahul", "main aa raha hoon"),
+        ("Rahul ko WhatsApp bhejo ki meeting 5 baje hai", "rahul", "meeting 5 baje hai"),
+    ],
+)
+def test_natural_and_hinglish_send_forms(text, person, message):
+    from jarvis.fastpath.intents import Intent, IntentClassifier
+
+    match = IntentClassifier().classify(text)
+    assert match.intent is Intent.SEND_MESSAGE
+    assert match.slots["person"] == person
+    assert match.slots["message"] == message
+
+
+@pytest.mark.parametrize("text", ["send a message", "tell me a joke", "send it to me"])
+def test_send_forms_without_a_real_recipient_do_not_match(text):
+    from jarvis.fastpath.intents import Intent, IntentClassifier
+
+    assert IntentClassifier().classify(text).intent is not Intent.SEND_MESSAGE
+
+
+@pytest.mark.parametrize(
+    "text, person, message",
+    [
+        ("maa ko bolo ki khana ready hai", "maa", "khana ready hai"),
+        ("Mummy ko bata do ki main aa raha hoon", "mummy", "main aa raha hoon"),
+        ("rahul ko bol do ki meeting cancel hai", "rahul", "meeting cancel hai"),
+        ("Didi ko batao ki main late hoon", "didi", "main late hoon"),
+    ],
+)
+def test_hinglish_tell_forms_are_messages(text, person, message):
+    from jarvis.fastpath.intents import Intent, IntentClassifier
+
+    match = IntentClassifier().classify(text)
+    assert match.intent is Intent.SEND_MESSAGE
+    assert match.slots["person"] == person
+    assert match.slots["message"] == message
+
+
+@pytest.mark.parametrize("text", ["mujhe bolo ki kya hua", "sabko bata do ki party hai"])
+def test_hinglish_tell_to_a_pronoun_is_not_a_message(text):
+    from jarvis.fastpath.intents import Intent, IntentClassifier
+
+    assert IntentClassifier().classify(text).intent is not Intent.SEND_MESSAGE

@@ -73,6 +73,26 @@ class Config:
             "model": self.get("LM_STUDIO_MODEL", "qwen2.5-7b-instruct"),
         }
 
+    def get_ollama_config(self) -> Dict[str, Any]:
+        """Ollama settings: JARVIS_OLLAMA_* in the environment, else the
+        `ollama:` section of settings.yaml, else these defaults.
+
+        Read with explicit env names and dotted YAML keys - unlike the
+        LM_STUDIO_* lookup above, which only ever matches the environment
+        because settings.yaml has no top-level LM_STUDIO_* keys.
+        """
+        enabled = os.environ.get("JARVIS_OLLAMA", self.get("ollama.enabled", True))
+        return {
+            "enabled": str(enabled).strip().lower() not in ("0", "false", "no", "off"),
+            "base_url": os.environ.get("JARVIS_OLLAMA_BASE_URL")
+            or self.get("ollama.base_url", "http://localhost:11434/v1"),
+            "model": os.environ.get("JARVIS_OLLAMA_MODEL")
+            or self.get("ollama.model", "qwen3:4b-instruct"),
+            "keep_alive": str(
+                os.environ.get("JARVIS_OLLAMA_KEEP_ALIVE") or self.get("ollama.keep_alive", "-1")
+            ),
+        }
+
     def get_openrouter_config(self) -> Dict[str, str]:
         """OpenRouter settings, read from the same `.env` as everything else.
 

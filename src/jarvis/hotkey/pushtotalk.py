@@ -10,11 +10,14 @@ from pynput import keyboard
 logger = logging.getLogger(__name__)
 
 _MODIFIERS = {"shift", "ctrl", "alt", "cmd", "ctrl_l", "ctrl_r", "alt_l", "alt_r"}
+_ALIASES = {"windows": "cmd", "win": "cmd", "super": "cmd", "control": "ctrl", "option": "alt"}
 
 
 def to_pynput_hotkey(combo: str) -> str:
     """Convert a friendly combo like 'shift+j' to pynput's '<shift>+j' syntax."""
     parts = [p.strip().lower() for p in combo.split("+") if p.strip()]
+    # People say "windows + G"; pynput calls that key <cmd>.
+    parts = [_ALIASES.get(p, p) for p in parts]
     return "+".join(f"<{p}>" if p in _MODIFIERS or len(p) > 1 else p for p in parts)
 
 

@@ -205,6 +205,9 @@ class VoiceLoop:
         on_command: Optional[Callable] = None,
         config: Optional[VoiceLoopConfig] = None,
         latency: Optional[LatencyTracker] = None,
+        speaker: Any = None,
+        telemetry: Any = None,
+        face: Any = None,
     ):
         self.mic = mic
         self.transcriber = transcriber
@@ -217,6 +220,7 @@ class VoiceLoop:
         self.config = config or VoiceLoopConfig()
         self.latency = latency or LatencyTracker()
         self.logger = logger
+        self._speech_cancel = asyncio.Event()
 
         self.phase = VoicePhase.IDLE
         self.turns: List[VoiceTurn] = []
@@ -228,6 +232,17 @@ class VoiceLoop:
         self._cancel = asyncio.Event()
         self._stop = asyncio.Event()
         self._phase_history: List[str] = []
+        #: The voice lock (voice/speaker.py). None, or not enrolled: open.
+        self.speaker = speaker
+        #: The face fallback (perception/face.py), tried only when the voice
+        #: lock refuses. None, or not enrolled: no fallback.
+        self.face = face
+        #: The HUD/island hub, for the "wake", "clap" and "verified" pops.
+        self.telemetry = telemetry
+        #: Until this monotonic time, the next utterance needs no wake word:
+        #: set by a double clap (`arm`).
+        self._armed_until = 0.0
+        self.speaker_rejections = 0
         self._register_controls()
 
     # ---- state -------------------------------------------------------------
@@ -251,6 +266,77 @@ class VoiceLoop:
             )
         except Exception as e:
             self.logger.debug(f"voice event failed: {e}")
+
+    def _pop(self, intent: str, detail: str, idle: bool = False) -> None:
+        """Tell the island what just happened. Never raises into the loop."""
+        if self.telemetry is None:
+            return
+        try:
+            from ..ui.hub import Phase
+
+            self.telemetry.publish(
+                Phase.IDLE if idle else Phase.PERCEIVE, intent=intent, detail=detail
+            )
+        except Exception as e:
+            self.logger.debug(f"island pop failed: {e}")
+
+    def arm(self, seconds: float = 8.0) -> None:
+        """A double clap: listen for the next sentence without the wake word.
+
+        Called from the clap listener's thread via the event loop, so it only
+        sets a deadline - the loop itself does the listening.
+        """
+        self._armed_until = time.monotonic() + seconds
+        self._pop("clap", "Listening - say your command")
+
+    @property
+    def armed(self) -> bool:
+        return time.monotonic() < self._armed_until
+
+    async def _voice_is_owner(self, audio: Any, turn: "VoiceTurn") -> bool:
+        """The voice lock. True when no lock is set up, or the voice is his."""
+        speaker = self.speaker
+        if speaker is None or not getattr(speaker, "enrolled", False):
+            return True
+        try:
+            verdict = await asyncio.to_thread(speaker.verify, audio)
+        except Exception as e:
+            # A broken model must not silently open the lock.
+            self.logger.error(f"voice check failed, ignoring command: {e}")
+            verdict = None
+        if verdict is not None and verdict.accepted:
+            self._pop("verified", "Voice verified")
+            return True
+        score = "" if verdict is None else f" (score {verdict.score} < {verdict.threshold})"
+        tried_face = self.face is not None and getattr(self.face, "enrolled", False)
+        if tried_face and await self._face_is_owner():
+            self.logger.info(f"voice not recognised{score}, face recognised: command allowed")
+            return True
+        self.speaker_rejections += 1
+        turn.error = "speaker_rejected"
+        self.logger.info(f"voice not recognised, command ignored{score}")
+        self._pop(
+            "locked",
+            "Voice and face not recognised" if tried_face else "Voice not recognised",
+            idle=True,
+        )
+        await self._to(VoicePhase.IDLE)
+        return False
+
+    async def _face_is_owner(self) -> bool:
+        """The fallback when the voice is refused: his face, turning, on the
+        camera. Any failure - no camera, a broken model - keeps the lock shut."""
+        self._pop("face", "Voice not matched - look at the camera, turn your head left and right")
+        try:
+            verdict = await asyncio.to_thread(self.face.check)
+        except Exception as e:
+            self.logger.error(f"face check failed, ignoring command: {e}")
+            return False
+        if verdict.accepted:
+            self._pop("verified", "Face verified")
+            return True
+        self.logger.info(f"face check refused: {verdict.reason}")
+        return False
 
     def cancel(self) -> bool:
         """Abandon the current turn. Returns whether there was one to abandon."""
@@ -356,6 +442,9 @@ class VoiceLoop:
         started = time.perf_counter()
         turn = VoiceTurn()
         needs_wake = self.config.require_wake if require_wake is None else require_wake
+        if self.armed:
+            needs_wake = False
+            self._armed_until = 0.0
 
         try:
             transcript = await self._transcribe(audio, needs_wake, turn, started)
@@ -363,6 +452,14 @@ class VoiceLoop:
                 turn.phases = tuple(self._phase_history[mark:])
                 return turn
             turn.transcript = transcript
+
+            # Only speech already addressed to JARVIS reaches the voice lock,
+            # so room conversation is never embedded, and a stranger's
+            # command stops here: no routing, no reply, nothing run.
+            if not await self._voice_is_owner(audio, turn):
+                turn.transcript = transcript
+                turn.phases = tuple(self._phase_history[mark:])
+                return turn
 
             if self._cancel.is_set():
                 await self._to(VoicePhase.CANCELLED)
@@ -413,6 +510,7 @@ class VoiceLoop:
                     await self._to(VoicePhase.IDLE)
                     return None
                 await self._to(VoicePhase.WAKE_DETECTED)
+                self._pop("wake", "Listening")
                 turn.latency.wake_to_transcript_ms = (time.perf_counter() - started) * 1000
                 # The wake pass already transcribed this audio locally. Reusing
                 # its text is the difference between one hop and three.
@@ -461,9 +559,21 @@ class VoiceLoop:
 
         await self._to(VoicePhase.SPEAKING)
         self.last_reply = text
+        self._speech_cancel = asyncio.Event()
         synth_started = time.perf_counter()
+        rest = None
         try:
-            audio = await self.tts.synthesize(text)
+            # A streaming engine yields one sentence at a time: speak the
+            # first while the rest render, instead of waiting for all of it.
+            stream = getattr(self.tts, "stream", None)
+            if stream is not None:
+                rest = stream(text).__aiter__()
+                try:
+                    audio = await rest.__anext__()
+                except StopAsyncIteration:
+                    audio = None
+            else:
+                audio = await self.tts.synthesize(text)
         except Exception as e:
             self.logger.error(f"synthesis failed: {e}")
             await self._to(VoicePhase.ERROR)
@@ -472,12 +582,14 @@ class VoiceLoop:
         if not audio:
             return PlaybackResult(played=False, reason="synthesis returned nothing")
         tts_ms = (time.perf_counter() - synth_started) * 1000
+        # With streaming this is time-to-first-audio - what the user waits.
         self.latency.record("tts", tts_ms)
 
+        speak = self._play_stream(audio, rest) if rest is not None else self.player.play(audio)
         if not (self.config.barge_in and hasattr(self.mic, "wait_for_speech")):
-            return await self.player.play(audio)
+            return await speak
 
-        playback = asyncio.create_task(self.player.play(audio))
+        playback = asyncio.create_task(speak)
         monitor = asyncio.create_task(self.mic.wait_for_speech(self.config.max_speech_seconds))
 
         done, _ = await asyncio.wait({playback, monitor}, return_when=asyncio.FIRST_COMPLETED)
@@ -490,6 +602,7 @@ class VoiceLoop:
                 self.logger.debug(f"barge-in monitor failed: {e}")
             if interrupted:
                 stop_started = time.perf_counter()
+                self._speech_cancel.set()  # also stops sentences not yet started
                 self.player.stop()
                 barge_ms = (time.perf_counter() - stop_started) * 1000
                 self.barge_ins += 1
@@ -511,6 +624,45 @@ class VoiceLoop:
         except (asyncio.CancelledError, Exception):
             pass
         return result
+
+    async def _play_stream(self, first: bytes, rest: Any) -> PlaybackResult:
+        """Play sentence N while sentence N+1 renders.
+
+        A producer task pulls rendered sentences into a small queue; playback
+        consumes it. Both run on worker threads, so synthesis and playback
+        overlap. `_speech_cancel` (set on barge-in) stops before the next
+        sentence - `player.stop()` alone only aborts the one now playing.
+        """
+        queue: asyncio.Queue = asyncio.Queue(maxsize=2)
+
+        async def produce() -> None:
+            try:
+                async for audio in rest:
+                    await queue.put(audio)
+            except Exception as e:
+                self.logger.error(f"streamed synthesis failed: {e}")
+            finally:
+                await queue.put(None)
+
+        producer = asyncio.create_task(produce())
+        try:
+            result = await self.player.play(first)
+            while not (result.stopped or self._speech_cancel.is_set()):
+                audio = await queue.get()
+                if audio is None:
+                    break
+                spoken = result.duration_ms
+                result = await self.player.play(audio)
+                result.duration_ms += spoken
+            if self._speech_cancel.is_set():
+                result.stopped = True
+            return result
+        finally:
+            producer.cancel()
+            try:
+                await producer
+            except (asyncio.CancelledError, Exception):
+                pass
 
     # ---- runtime controls --------------------------------------------------
 
@@ -554,6 +706,9 @@ class VoiceLoop:
             "reconnects": self.reconnects,
             "barge_ins": self.barge_ins,
             "wake": self.wake.stats() if self.wake is not None else None,
+            "voice_lock": self.speaker.stats() if self.speaker is not None else None,
+            "face_lock": self.face.stats() if self.face is not None else None,
+            "speaker_rejections": self.speaker_rejections,
             "routing": self.router.stats(),
         }
 

@@ -178,6 +178,9 @@ class ActionEngine:
         self.telemetry: TelemetryHub = telemetry if telemetry is not None else get_hub()
         self.taste = PreferenceStore(db_path=str(root / "data" / "taste.db"))
         self.taste_observer = BehaviourObserver(self.taste)
+        #: Pattern memory + warming (predict/anticipate.py). Attached by the
+        #: runtime; None in tests and the CLI, where nothing should warm.
+        self.anticipator = None
         self.taste_context = PreferenceContext(self.taste)
 
         # Dual control: the same tools, chosen so the user's cursor and
@@ -726,12 +729,20 @@ class ActionEngine:
         return ReflexState(active_app=str(app), utterance_prefix=request[:40])
 
     def _observe_taste(self, task: Task) -> None:
-        """Verified successes are evidence of taste; failures teach nothing."""
+        """Verified successes are evidence of taste; failures teach nothing.
+
+        The same verified steps feed the pattern memory (`anticipator`, set by
+        the runtime): tool names and app names only, never the request text.
+        """
         try:
             for step in task.completed_steps():
                 self.taste_observer.on_tool_used(step.tool)
+                if self.anticipator is not None:
+                    self.anticipator.observe("tool", step.tool)
                 if step.tool == "open_application" and step.args.get("name"):
                     self.taste_observer.on_app_opened(str(step.args["name"]))
+                    if self.anticipator is not None:
+                        self.anticipator.observe("app", str(step.args["name"]))
                 elif step.tool == "browser_navigate" and step.args.get("url"):
                     self.taste_observer.on_site_visited(str(step.args["url"]))
         except Exception as e:

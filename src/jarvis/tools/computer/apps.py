@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...core.types import RiskLevel
 from ..base import Tool, ToolContext, ToolError, ToolResult
@@ -83,6 +85,73 @@ def find_start_menu_shortcut(name: str) -> Optional[Path]:
     return min(matches, key=lambda p: len(p.stem)) if matches else None
 
 
+#: Microsoft Store apps (WhatsApp, Calculator, ...) have no .exe on PATH and
+#: no Start Menu .lnk, so only Windows' own app list knows them. Reading it
+#: takes PowerShell ~1 s, so it is cached; five minutes picks up new installs.
+_STORE_TTL_SECONDS = 300.0
+_store_cache: Tuple[float, List[Tuple[str, str]]] = (0.0, [])
+
+
+def match_store_app(name: str, apps: Sequence[Tuple[str, str]]) -> Optional[str]:
+    """The AppID whose title is `name`, else the shortest title with a word
+    starting with it ("calc" -> Calculator). One or two letters never match
+    partially: "x" is not Xbox."""
+    cleaned = (name or "").strip().lower()
+    if not cleaned:
+        return None
+    for title, app_id in apps:
+        if title.lower() == cleaned:
+            return app_id
+    if len(cleaned) < 3:
+        return None
+    partial = [
+        (title, app_id)
+        for title, app_id in apps
+        if any(word.startswith(cleaned) for word in title.lower().split())
+    ]
+    return min(partial, key=lambda p: len(p[0]))[1] if partial else None
+
+
+def _load_store_apps() -> List[Tuple[str, str]]:
+    try:
+        done = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", "Get-StartApps | ConvertTo-Json -Compress"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        data = json.loads(done.stdout or "[]")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    return [
+        (str(entry["Name"]), str(entry["AppID"]))
+        for entry in data
+        if isinstance(entry, dict) and entry.get("Name") and entry.get("AppID")
+    ]
+
+
+def find_store_app(name: str) -> Optional[str]:
+    """The AppID of an installed Store app called `name`, or None."""
+    global _store_cache
+    loaded_at, apps = _store_cache
+    if time.monotonic() - loaded_at > _STORE_TTL_SECONDS:
+        apps = _load_store_apps()
+        _store_cache = (time.monotonic(), apps)
+    return match_store_app(name, apps)
+
+
+def find_web_app(name: str) -> Any:
+    """A website from the web-app catalog (tools/apps/catalog.py) by its
+    exact name or alias - never by a name merely containing it."""
+    from ..apps.catalog import ALIASES, APPS
+
+    key = " ".join((name or "").lower().split())
+    return APPS.get(ALIASES.get(key, key))
+
+
 class OpenApplicationTool(Tool):
     name = "open_application"
     description = (
@@ -141,13 +210,25 @@ class OpenApplicationTool(Tool):
 
         if target is None:
             shortcut = find_start_menu_shortcut(name)
-            if shortcut is None:
-                raise ToolError(
-                    f"could not find an application named '{name}'. "
-                    "Try the exact name as it appears in the Start Menu."
-                )
-            target = str(shortcut)
-            launched_via = "start menu"
+            if shortcut is not None:
+                target = str(shortcut)
+                launched_via = "start menu"
+
+        if target is None:
+            # An installed Store app wins over the website of the same name:
+            # "open whatsapp" means the desktop app, not WhatsApp Web.
+            app_id = find_store_app(name)
+            if app_id is not None:
+                return await self._open_store_app(name, app_id)
+            # Nothing installed by that name, but it is a website people
+            # say like an app: "open youtube".
+            site = find_web_app(name)
+            if site is not None:
+                return await self._open_website(site)
+            raise ToolError(
+                f"could not find an application named '{name}'. "
+                "Try the exact name as it appears in the Start Menu."
+            )
 
         try:
             if target.endswith(".lnk") or target.startswith("ms-settings:"):
@@ -172,6 +253,30 @@ class OpenApplicationTool(Tool):
             self.name,
             output={"app": name, "target": target},
             observation=f"launched {name} via {launched_via}",
+        )
+
+    async def _open_store_app(self, name: str, app_id: str) -> ToolResult:
+        try:
+            subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app_id}"])
+        except OSError as e:
+            raise ToolError(f"could not launch '{name}': {e}")
+        await asyncio.sleep(1.2)
+        return ToolResult.success(
+            self.name,
+            output={"app": name, "target": app_id, "kind": "store app"},
+            observation=f"launched {name} (Store app)",
+        )
+
+    async def _open_website(self, site: Any) -> ToolResult:
+        try:
+            os.startfile(site.home)  # noqa: S606 - a URL from the fixed catalog
+        except OSError as e:
+            raise ToolError(f"could not open {site.name} in the browser: {e}")
+        await asyncio.sleep(1.2)
+        return ToolResult.success(
+            self.name,
+            output={"app": site.name, "target": site.home, "kind": "website"},
+            observation=f"opened {site.name} in the browser",
         )
 
 
@@ -200,33 +305,46 @@ class CloseApplicationTool(Tool):
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
         import psutil
 
+        from ..system.maintenance import graceful_stop, is_stoppable, protected_pids
+
         name = str(args["name"]).strip().lower()
         force = bool(args.get("force", False))
-        target = name if name.endswith(".exe") else f"{name}.exe"
+        # "vs code" is Code.exe: the spoken name and the process name differ,
+        # and KNOWN_APPS already knows the mapping.
+        known = KNOWN_APPS.get(name, name)
+        stem = known[:-4] if known.endswith(".exe") else known
+        target = f"{stem}.exe"
 
         if ctx.dry_run:
             return ToolResult.success(
                 self.name, output=name, observation=f"would close {name}"
             )
 
-        closed = []
+        guarded = protected_pids()
+        matches = []
         for process in psutil.process_iter(["name", "pid"]):
             process_name = (process.info.get("name") or "").lower()
             if process_name != target and name not in process_name:
                 continue
-            try:
-                process.kill() if force else process.terminate()
-                closed.append(process.info["pid"])
-            except (psutil.NoSuchProcess, psutil.AccessDenied) as e:
-                self.logger.debug(f"Could not close pid {process.info['pid']}: {e}")
+            if not is_stoppable(process_name, process.info["pid"], guarded):
+                continue
+            matches.append(process)
 
-        if not closed:
+        if not matches:
             raise ToolError(f"no running process matching '{name}'")
 
-        await asyncio.sleep(0.6)
+        # Close the windows first, as the X button does, so the program can
+        # save; `force` then finishes anything that is still running.
+        outcome = await asyncio.to_thread(graceful_stop, matches, 5.0, force)
+        closed = outcome["stopped"]
+        if not closed:
+            raise ToolError(
+                f"{name} did not close - it may be asking to save something"
+            )
+
         return ToolResult.success(
             self.name,
-            output={"closed_pids": closed},
+            output={"closed_pids": closed, "still_running": outcome["still_running"]},
             observation=f"closed {len(closed)} process(es) named {name}",
         )
 

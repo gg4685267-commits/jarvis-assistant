@@ -607,3 +607,28 @@ async def test_screen_stays_off_without_consent():
 
     assert not context.screen_observation
     assert context.active_application is None
+
+
+# ---- timeline redaction (2026-10-03) -----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("chrome.exe - YouTube", "chrome.exe - YouTube"),
+        ("chrome.exe - HDFC Bank NetBanking", "chrome.exe"),
+        ("msedge.exe - InPrivate - Gmail", "msedge.exe"),
+        ("Bitwarden.exe - Vault", "Bitwarden.exe"),
+        ("reset your password now", "[redacted]"),
+    ],
+)
+def test_timeline_focus_titles_are_redacted_like_windows_db(text, expected):
+    from jarvis.perception.runtime import redact_focus
+
+    assert redact_focus(text) == expected
+
+
+def test_redacted_detail_keeps_nothing():
+    from jarvis.perception.runtime import redact_focus
+
+    assert redact_focus("switched to chrome.exe - My Bank", keep_process=False) == "[redacted]"

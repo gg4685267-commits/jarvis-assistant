@@ -32,7 +32,10 @@ convenient.
 #: Evaluating annotations eagerly resolves it to the real local class.
 
 import asyncio
+import hmac
 import logging
+import os
+import re
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -50,6 +53,52 @@ DEFAULT_PORT = 8787
 #: HUD would sit showing stale state with no way to know.
 HEARTBEAT_SECONDS = 5.0
 
+#: How often a socket that asked for it (?glance=1) gets the wing snapshot.
+#: Once a second matches the clock the island shows beside it; CPU load
+#: sampled faster than that is mostly noise anyway.
+GLANCE_SECONDS = 1.0
+
+
+_LOCAL_ORIGIN = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
+
+
+def origin_allowed(origin: Optional[str], token: Optional[str] = None) -> bool:
+    """Whether a websocket upgrade may read the telemetry stream.
+
+    No Origin header means a non-browser client, which a hostile web page
+    cannot be. A local dev-server origin is allowed. Anything else, including
+    the opaque ``null`` of a packaged ``file://`` app, needs the shared token
+    in ``JARVIS_HUD_TOKEN``; with no token configured it is refused.
+    """
+    if origin is None or _LOCAL_ORIGIN.match(origin):
+        return True
+    expected = os.environ.get("JARVIS_HUD_TOKEN", "")
+    return bool(expected) and hmac.compare_digest(token or "", expected)
+
+
+#: The longest command text accepted from a hotkey or the island. A spoken or
+#: typed request is a sentence; anything longer is not a command.
+MAX_COMMAND_CHARS = 500
+
+
+def command_allowed(
+    origin: Optional[str], client: Optional[str], token: Optional[str] = None
+) -> bool:
+    """Whether a POST may hand JARVIS a command to run.
+
+    Reading telemetry leaks; this *acts*, so it is stricter than
+    `origin_allowed`. A page in the browser can fire a cross-site POST at
+    loopback without CORS ever being asked - but only a "simple" one. Requiring
+    the custom ``X-Jarvis-Client`` header makes every browser request
+    non-simple, which forces a preflight this server never answers, so the POST
+    is never sent. Local clients (AutoHotkey, the Electron main process) send
+    the header and no Origin. The origin rule from `origin_allowed` still
+    applies on top.
+    """
+    if not (client or "").strip():
+        return False
+    return origin_allowed(origin, token)
+
 
 def create_app(
     hub: Optional[TelemetryHub] = None,
@@ -57,14 +106,21 @@ def create_app(
     bus: Any = None,
     root: Optional[Path] = None,
     engine: Any = None,
+    on_command: Any = None,
+    glance: Any = None,
+    glance_extras: Any = None,
 ):
     """Build the FastAPI app. Imported lazily so the runtime never needs it.
 
     `fastapi` is not a dependency of the assistant - it is a dependency of
     *watching* the assistant. Importing it at module scope would make the
     HUD's absence break `jarvis.ui`, which is the wrong way round.
+
+    `on_command`, when given, is ``async (text: str) -> str``: the runtime's
+    own request path. It is how AutoHotkey and the island's quick actions ask
+    JARVIS to do something, under the same permission gate as voice.
     """
-    from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+    from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
     from fastapi.responses import JSONResponse
 
     hub = hub if hub is not None else get_hub()
@@ -80,6 +136,18 @@ def create_app(
     #: show. Every panel below checks for it rather than assuming.
     app.state.engine = engine
 
+    #: The island's wing snapshot. Built on first use, so a server nobody asks
+    #: for glances never imports psutil or touches WinRT. One per app, shared
+    #: by every socket - its cache is what makes N displays cost one read.
+    glance_box: dict = {"source": glance}
+
+    def get_glance():
+        if glance_box["source"] is None:
+            from .glance import GlanceSource
+
+            glance_box["source"] = GlanceSource(extras=glance_extras)
+        return glance_box["source"]
+
     @app.get("/health")
     async def health() -> JSONResponse:
         """Whether the backend is up, and what it is fed by."""
@@ -90,6 +158,70 @@ def create_app(
                 "spans": sorted(latency.summary().keys()),
                 "bus": bus is not None,
             }
+        )
+
+    # The built island/HUD, served from here so the pages share this server's
+    # origin (http://127.0.0.1:8787) - which `origin_allowed` admits without a
+    # token. Loaded from file:// instead, their origin is the opaque "null" and
+    # the socket is refused unless JARVIS_HUD_TOKEN is configured on both sides.
+    dist = Path(__file__).resolve().parent / "app" / "dist"
+    if dist.is_dir():
+        from fastapi.staticfiles import StaticFiles
+
+        app.mount("/hud", StaticFiles(directory=str(dist), html=True), name="hud")
+
+    @app.post("/api/command")
+    async def command(request: Request) -> JSONResponse:
+        """Run one request through the runtime and report what happened.
+
+        The frame published first names where the request came from - a
+        hotkey, the island - so the display can say "Ctrl+Alt+Y" rather than
+        a command appearing from nowhere. Everything after that is the
+        engine's own telemetry.
+        """
+        if not command_allowed(
+            request.headers.get("origin"),
+            request.headers.get("x-jarvis-client"),
+            request.query_params.get("token"),
+        ):
+            return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
+        if on_command is None:
+            return JSONResponse(
+                {"ok": False, "error": "no runtime attached"}, status_code=503
+            )
+        try:
+            body = await request.json()
+        except Exception:
+            return JSONResponse({"ok": False, "error": "body must be JSON"}, status_code=400)
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "body must be an object"}, status_code=400)
+
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return JSONResponse({"ok": False, "error": "empty command"}, status_code=400)
+        if len(text) > MAX_COMMAND_CHARS:
+            return JSONResponse({"ok": False, "error": "command too long"}, status_code=413)
+        label = str(body.get("label") or request.headers.get("x-jarvis-client"))[:64]
+
+        hub.publish(Phase.PERCEIVE, intent=label, detail=text)
+        started = time.perf_counter()
+        try:
+            result = await on_command(text)
+        except Exception as e:
+            logger.warning(f"command from {label!r} failed: {e}")
+            hub.publish(Phase.IDLE, intent=label, detail=f"failed: {e}")
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        # The engine's own frames end the turn; this one carries the outcome,
+        # so the island's "Done" line says what happened, not just that it did.
+        hub.publish(
+            Phase.IDLE,
+            intent=label,
+            spans={"command_total": elapsed_ms},
+            detail=str(result or "")[:200],
+        )
+        return JSONResponse(
+            {"ok": True, "result": result or "", "elapsed_ms": round(elapsed_ms, 3)}
         )
 
     @app.get("/api/latency")
@@ -258,6 +390,13 @@ def create_app(
     @app.websocket("/ws/telemetry")
     async def telemetry(socket: WebSocket) -> None:
         """One frame per publish, plus a heartbeat when the system is quiet."""
+        # Browsers do not apply the same-origin policy to WebSockets, so any
+        # page the user visits could otherwise read this stream from loopback.
+        if not origin_allowed(
+            socket.headers.get("origin"), socket.query_params.get("token")
+        ):
+            await socket.close(code=1008)
+            return
         await socket.accept()
         subscriber = hub.subscribe()
 
@@ -273,18 +412,39 @@ def create_app(
             }
         )
 
+        # Opt-in: the island asks for the wing snapshot (?glance=1); clients
+        # that did not ask see exactly the stream they always did.
+        wants_glance = socket.query_params.get("glance") == "1"
+        loop = asyncio.get_running_loop()
+        next_glance = loop.time()
+        next_beat = loop.time() + HEARTBEAT_SECONDS
+
         try:
             while True:
-                try:
-                    frame = await asyncio.wait_for(
-                        subscriber.next_frame(), timeout=HEARTBEAT_SECONDS
-                    )
-                except asyncio.TimeoutError:
+                now = loop.time()
+                if wants_glance and now >= next_glance:
+                    snap = await get_glance().snapshot()
+                    await socket.send_json({"type": "glance", **snap})
+                    # Scheduled from the deadline, not from "now", so the
+                    # cadence does not drift by the cost of each send.
+                    next_glance += GLANCE_SECONDS
+                    if next_glance <= now:
+                        next_glance = now + GLANCE_SECONDS
+                if now >= next_beat:
                     await socket.send_json(
                         {"type": "heartbeat", "dropped": subscriber.dropped}
                     )
+                    next_beat = now + HEARTBEAT_SECONDS
+
+                deadline = min(next_beat, next_glance) if wants_glance else next_beat
+                try:
+                    frame = await asyncio.wait_for(
+                        subscriber.next_frame(), timeout=max(0.0, deadline - loop.time())
+                    )
+                except asyncio.TimeoutError:
                     continue
 
+                next_beat = loop.time() + HEARTBEAT_SECONDS
                 await socket.send_json(
                     {
                         "type": "frame",
@@ -320,16 +480,18 @@ async def serve_in_background(
     port: int = DEFAULT_PORT,
     hub: Optional[TelemetryHub] = None,
     latency: Optional[LatencyTracker] = None,
+    **app_options: Any,
 ):  # pragma: no cover - runs a server
     """Start the backend beside the assistant, returning the running server.
 
     Used when JARVIS itself launches the HUD. The caller owns the task and
-    can cancel it; a cancelled HUD leaves the engine untouched.
+    can cancel it; a cancelled HUD leaves the engine untouched. `app_options`
+    go to `create_app` (bus, root, engine, on_command).
     """
     import uvicorn
 
     config = uvicorn.Config(
-        create_app(hub=hub, latency=latency),
+        create_app(hub=hub, latency=latency, **app_options),
         host=host,
         port=port,
         log_level="warning",

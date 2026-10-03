@@ -3,6 +3,8 @@
 import asyncio
 import io
 import logging
+import os
+import socket
 import sys
 from pathlib import Path
 
@@ -71,6 +73,10 @@ class JARVIS:
 
         self._loop: asyncio.AbstractEventLoop | None = None
         self._busy = False
+        self._hud_server = None
+        self._wake_transcriber = None
+        self.anticipator = None
+        self.upkeep = None
 
     async def ensure_calibrated(self) -> bool:
         """Run first-run calibration if needed. False means the user backed out."""
@@ -114,8 +120,8 @@ class JARVIS:
             self.llm = build_default_router(bus=self.bus, config=self.config)
             if not await self.llm.health_check():
                 self.logger.error(
-                    "No model provider is reachable. Start LM Studio "
-                    "(Developer -> Start Server) or set ANTHROPIC_API_KEY/"
+                    "No model provider is reachable. Start Ollama (it serves "
+                    "qwen3:4b-instruct), or LM Studio, or set ANTHROPIC_API_KEY/"
                     "OPENAI_API_KEY in .env."
                 )
                 return False
@@ -127,6 +133,10 @@ class JARVIS:
                     f"Brain ready: {self.warmup['provider']}/{self.warmup['model']} "
                     f"({self.warmup['ms'] / 1000:.1f}s to load)"
                 )
+                # Keep it loaded while JARVIS runs; released in shutdown().
+                pinned = await self.llm.pin_local()
+                if pinned:
+                    self.logger.info(f"Pinned in VRAM until shutdown: {', '.join(pinned)}")
             else:
                 self.logger.warning(
                     "Model answered discovery but not a request; the first "
@@ -138,17 +148,7 @@ class JARVIS:
 
             # Calibrated preferences win over config defaults.
             self.stt = self._build_stt(openai_key, voice_config)
-            self.tts = (
-                TextToSpeech(
-                    api_key=openai_key,
-                    model=voice_config["tts_model"],
-                    voice=self.preference(
-                        "voice", "tts_voice", voice_config["tts_voice"]
-                    ),
-                )
-                if openai_key
-                else None
-            )
+            self.tts = self._build_tts(openai_key, voice_config)
 
             self.audio = AudioCapture(
                 vad_enabled=True,
@@ -179,6 +179,7 @@ class JARVIS:
             )
             if self.perception is not None:
                 self.perception.memory = self.actions.memory
+            self._attach_anticipator()
 
             self.voice = VoiceRuntime(
                 audio=self.audio if microphone else None,
@@ -191,6 +192,7 @@ class JARVIS:
                 self.perception.voice = self.voice
 
             self.voice_loop = self._build_voice_loop(microphone)
+            await self._warm_speech_models()
 
             # Automations: those configured by hand, plus every habit the user
             # has explicitly approved. Nothing self-arms.
@@ -242,15 +244,33 @@ class JARVIS:
                 asyncio.create_task(self.voice_loop.run(), name="voice")
             )
             self.logger.info("Voice loop listening for the wake word")
+            self._start_clap_listener()
+            speaker = self.voice_loop.speaker
+            if speaker is not None and speaker.enrolled:
+                # Load the model now, not on the first command (2.7 s).
+                self._workers.append(
+                    asyncio.create_task(asyncio.to_thread(speaker.warm), name="voice-lock-warm")
+                )
+            face = self.voice_loop.face
+            if face is not None:
+                self._workers.append(
+                    asyncio.create_task(asyncio.to_thread(face.warm), name="face-lock-warm")
+                )
         if self.automation is not None and self.automation.rules:
             self._workers.append(
                 asyncio.create_task(self.automation.run(), name="automation")
             )
+        await self._start_hud_server()
+        if self.anticipator is not None:
+            self._workers.append(
+                asyncio.create_task(self._anticipate_loop(), name="anticipate")
+            )
+        self._start_upkeep()
 
         name = self.preference("identity", "preferred_name", "")
         self.logger.info(
             f"JARVIS online{f', {name}' if name else ''}. "
-            f"Press {self.hotkey.hotkey} to talk, Ctrl+C to quit."
+            f"Press {self.hotkey.hotkey_combo} to talk, Ctrl+C to quit."
         )
 
         try:
@@ -287,6 +307,8 @@ class JARVIS:
 
         if self.voice is not None:
             self.voice.interrupt()
+        if getattr(self, "_clap", None) is not None:
+            self._clap.stop()
         if self.voice_loop is not None:
             await self.voice_loop.stop()
         if self.perception is not None:
@@ -299,6 +321,8 @@ class JARVIS:
 
         if self.hotkey is not None:
             self.hotkey.stop()
+        if self._hud_server is not None:
+            self._hud_server.should_exit = True
         for task in getattr(self, "_workers", []):
             task.cancel()
         if getattr(self, "_workers", None):
@@ -306,6 +330,17 @@ class JARVIS:
 
         if self.actions is not None:
             await self.actions.close()
+
+        if self.anticipator is not None:
+            self.anticipator.save()
+
+        # Give the GPU back: a pinned model would otherwise sit in VRAM after
+        # JARVIS is gone, starving whatever the user runs next.
+        if self.llm is not None:
+            try:
+                await self.llm.release_local()
+            except Exception as e:
+                self.logger.debug(f"model release skipped: {e}")
 
         self.logger.info("JARVIS stopped")
 
@@ -395,14 +430,24 @@ class JARVIS:
         no per-minute cost, and speech never leaves the machine.
         """
         try:
-            from .speech.local_stt import LocalSpeechToText
+            from .speech.local_stt import LocalSpeechToText, choose_device, recommended_model
 
             if LocalSpeechToText.available():
-                self.logger.info("Speech-to-text: local faster-whisper")
-                return LocalSpeechToText(
-                    model_size=self.preference("voice", "stt_model_size", "base"),
+                device = choose_device()
+                # A calibrated choice wins; otherwise the measured best for
+                # this hardware (turbo on the GPU, base on the CPU).
+                size = self.preference("voice", "stt_model_size", None) or recommended_model(device)
+                stt = LocalSpeechToText(
+                    model_size=size,
+                    device=device,
                     language=self._stt_language(),
+                    **self._speech_vocabulary(),
                 )
+                self.logger.info(
+                    f"Speech-to-text: local faster-whisper {stt.model_size} "
+                    f"on {stt.device} ({stt.compute_type})"
+                )
+                return stt
         except Exception as e:
             self.logger.debug(f"local STT unavailable: {e}")
 
@@ -419,6 +464,80 @@ class JARVIS:
         )
         return None
 
+    async def _warm_speech_models(self) -> None:
+        """Load the local speech models now, so the first command does not.
+
+        Both the wake model and the command model are lazy by design; left
+        that way, the first thing the user says pays seconds of model load.
+        Only models already on disk are loaded - see LocalSpeechToText.warm.
+        """
+        seen = set()
+        for model in (self._wake_transcriber, self.stt):
+            warm = getattr(model, "warm", None)
+            if warm is None or id(model) in seen:
+                continue
+            seen.add(id(model))
+            try:
+                ms = await warm()
+            except Exception as e:
+                self.logger.warning(f"speech model warm-up failed: {e}")
+                continue
+            if ms is not None:
+                self.logger.info(f"Speech model {model.model_size!r} ready ({ms:.0f} ms to load)")
+
+    def _build_tts(self, openai_key: str, voice_config: dict):
+        """Kokoro (natural, local) by default; Windows voice and OpenAI as options.
+
+        JARVIS_TTS=kokoro (default) | windows | openai | auto.
+        - kokoro: neural voice, local, no key. Voice JARVIS_TTS_VOICE, default
+          bm_lewis - the user's pick from played samples. Streams by sentence.
+        - windows: WinRT voices, ~30 ms, robotic-sounding.
+        - openai / auto: the cloud voice when a key is configured.
+        A missing engine degrades to the next rather than leaving JARVIS mute.
+        """
+        from .speech import kokoro_tts, local_tts
+
+        choice = os.environ.get("JARVIS_TTS", "kokoro").strip().lower()
+        if choice == "local":
+            choice = "windows"  # earlier name for the WinRT engine
+
+        if choice == "kokoro" and kokoro_tts.available():
+            try:
+                engine = kokoro_tts.KokoroTextToSpeech(
+                    voice=os.environ.get("JARVIS_TTS_VOICE", ""),
+                    speed=float(os.environ.get("JARVIS_TTS_RATE", "1.0") or 1.0),
+                )
+                self.logger.info(f"Voice: {engine.voice_name} (local neural TTS)")
+                return engine
+            except Exception as e:
+                self.logger.warning(f"Kokoro voice unavailable ({e}); falling back")
+        cloud = None
+        if openai_key and choice in ("openai", "auto"):
+            cloud = TextToSpeech(
+                api_key=openai_key,
+                model=voice_config["tts_model"],
+                voice=self.preference("voice", "tts_voice", voice_config["tts_voice"]),
+            )
+            return cloud
+
+        if local_tts.available():
+            engine = local_tts.WindowsTextToSpeech(
+                voice="" if choice == "kokoro" else os.environ.get("JARVIS_TTS_VOICE", ""),
+                rate=float(os.environ.get("JARVIS_TTS_RATE", "1.0") or 1.0),
+            )
+            self.logger.info(f"Voice: local Windows TTS ({engine.voice_name})")
+            return engine
+
+        if openai_key:
+            self.logger.warning("Local TTS unavailable; using the OpenAI voice")
+            return TextToSpeech(
+                api_key=openai_key,
+                model=voice_config["tts_model"],
+                voice=self.preference("voice", "tts_voice", voice_config["tts_voice"]),
+            )
+        self.logger.warning("No TTS engine available - JARVIS will not speak")
+        return None
+
     def _build_voice_loop(self, microphone: bool):
         """Wire the persistent voice runtime out of the pieces already built.
 
@@ -431,16 +550,34 @@ class JARVIS:
         from .voice.runtime import SoundDeviceMicrophone, VoiceLoop, VoiceLoopConfig
         from .voice.wake import WakeConfig, WakeWordDetector
 
-        mic = SoundDeviceMicrophone.build() if microphone else None
+        from .voice.vad import VadConfig
+
+        # The calibrated end-of-speech silence used to reach only the legacy
+        # capture path; the loop always ran on VadConfig's 700 ms default.
+        vad = VadConfig(silence_ms=int(self.preference("voice", "silence_ms", 700)))
+        mic = SoundDeviceMicrophone.build(vad) if microphone else None
 
         local = None
         try:
             from .speech.local_stt import LocalSpeechToText
 
-            if LocalSpeechToText.available():
+            if (
+                isinstance(self.stt, LocalSpeechToText)
+                and self.stt.device == "cuda"
+                and not self.preference("voice", "wake_model_size", None)
+            ):
+                # On the GPU the command model is fast enough (~0.4 s) to be
+                # the wake model too. The wake pass's text is reused as the
+                # command, so this makes the *best* model decide what was
+                # said, instead of `tiny` - and loads one model, not two.
+                local = self.stt
+            elif LocalSpeechToText.available():
                 local = LocalSpeechToText(
                     model_size=self.preference("voice", "wake_model_size", "tiny"),
                     language=self._stt_language(),
+                    # The wake pass's text is reused as the command, so it
+                    # gets the same vocabulary as the command model.
+                    **self._speech_vocabulary(),
                 )
         except Exception as e:
             self.logger.debug(f"local wake transcriber unavailable: {e}")
@@ -480,11 +617,74 @@ class JARVIS:
                     self.preference("voice", "follow_up_seconds", 8.0)
                 ),
             ),
+            # One tracker for engine and voice, so voice spans (tts,
+            # wake_to_transcript, voice_turn) reach /api/latency and the HUD.
+            latency=self.actions.latency if self.actions else None,
+            speaker=self._build_voice_lock(),
+            face=self._build_face_lock(),
+            telemetry=self.actions.telemetry if self.actions else None,
         )
+        self._wake_transcriber = local
         blocked = loop.blocked_reason()
         if blocked:
             self.logger.warning(f"Voice loop degraded: {blocked}")
         return loop
+
+    def _build_voice_lock(self):
+        """Gautam's voice lock (voice/speaker.py), or None when unavailable.
+
+        Not enrolled yet means no lock - and it is said, not hidden: run
+        `python -m jarvis.voice.enroll` to record the voiceprint.
+        """
+        from .voice.speaker import SpeakerVerifier
+
+        if os.environ.get("JARVIS_VOICE_LOCK", "1") == "0" or not SpeakerVerifier.available():
+            return None
+        verifier = SpeakerVerifier(PROJECT_ROOT / "data" / "voiceprint.json")
+        if verifier.enrolled:
+            self.logger.info(f"Voice lock on (threshold {verifier.threshold})")
+        else:
+            self.logger.warning(
+                "Voice lock OFF: no voiceprint yet. Enroll with "
+                "`python -m jarvis.voice.enroll`."
+            )
+        return verifier
+
+    def _build_face_lock(self):
+        """The face fallback for the voice lock (perception/face.py), or None.
+
+        Tried only when the voice lock refuses a voice. Not enrolled yet means
+        no fallback: run `python -m jarvis.perception.face_enroll`.
+        """
+        from .perception.face import FaceVerifier
+
+        if os.environ.get("JARVIS_FACE_LOCK", "1") == "0" or not FaceVerifier.available():
+            return None
+        verifier = FaceVerifier(PROJECT_ROOT / "data" / "faceprint.json")
+        if not (verifier.enrolled and verifier.models_present):
+            self.logger.info(
+                "Face fallback off: no faceprint yet. Enroll with "
+                "`python -m jarvis.perception.face_enroll`."
+            )
+            return None
+        self.logger.info(f"Face fallback on (threshold {verifier.threshold})")
+        return verifier
+
+    def _start_clap_listener(self) -> None:
+        """Two claps arm the voice loop for one command (voice/clap.py)."""
+        from .voice.clap import ClapListener
+
+        if (
+            os.environ.get("JARVIS_CLAP", "1") == "0"
+            or self.voice_loop is None
+            or not ClapListener.available()
+        ):
+            return
+        loop = asyncio.get_running_loop()
+        voice = self.voice_loop
+        self._clap = ClapListener(lambda: loop.call_soon_threadsafe(voice.arm))
+        self._clap.start()
+        self.logger.info("Clap listener on: clap twice, then speak")
 
     async def _run_voice_route(self, route):
         """Execute a routed voice command through the one execution path."""
@@ -538,6 +738,153 @@ class JARVIS:
         if self.actions is None:
             return "Nothing to continue."
         return (await self.actions.continue_my_work())["summary"]
+
+    def _attach_anticipator(self) -> None:
+        """Pattern memory: learn tools and apps, persist, warm, keep score.
+
+        Fed by verified task steps (ActionEngine) and, when screen perception
+        is permitted, by application switches. Persisted to
+        data/cognitive_cache.json. Its only warmer starts the browser driver -
+        invisible, and harmless when the guess is wrong.
+        """
+        if os.environ.get("JARVIS_ANTICIPATE", "1") == "0" or self.actions is None:
+            return
+        from .predict.anticipate import Anticipator, PatternStore
+
+        self.anticipator = Anticipator(
+            store=PatternStore(PROJECT_ROOT / "data" / "cognitive_cache.json"),
+            warmers={"browser": self.actions.browser.warm_driver},
+        )
+        loaded = self.anticipator.load()
+        self.actions.anticipator = self.anticipator
+        self.logger.info(f"Pattern memory: {loaded} past observations loaded")
+
+        if self.perception is not None:
+            from .ui.glance import app_label
+
+            last = {"app": None}
+
+            def on_world(world) -> None:
+                screen = getattr(world, "screen", None)
+                app = app_label(getattr(screen, "active_app", None) or "").lower()
+                if app and app != last["app"]:
+                    last["app"] = app
+                    self.anticipator.observe("app", app)
+
+            self.perception.subscribe(on_world)
+
+    async def _anticipate_loop(self) -> None:
+        """Once a minute: expire stale warms, warm for what is due now."""
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await self.anticipator.tick()
+            except Exception as e:
+                self.logger.debug(f"anticipation tick failed: {e}")
+
+    def _glance_extras(self) -> dict:
+        """What the island shows beyond the machine's own numbers."""
+        extras: dict = {}
+        if self.anticipator is not None:
+            extras["anticipate"] = self.anticipator.stats()
+        if self.upkeep is not None:
+            extras.update(self.upkeep.glance())
+        return extras
+
+    def _start_upkeep(self) -> None:
+        """Track app use and close what has gone unused (upkeep/watcher.py).
+
+        Off with JARVIS_UPKEEP=0. Safe-list apps (browsers, music, chat) are
+        closed after an hour unused; everything else is only announced.
+        """
+        from .upkeep import tracker as upkeep_tracker
+        from .upkeep.watcher import UpkeepWatcher, enabled
+
+        if not enabled() or sys.platform != "win32":
+            return
+        from .ui.glance import WindowsMediaReader
+
+        usage = upkeep_tracker.UsageTracker(PROJECT_ROOT / "data" / "app_usage.json")
+        restored = usage.load()
+        upkeep_tracker.set_tracker(usage)
+        self.upkeep = UpkeepWatcher(
+            usage, self._announce, media=WindowsMediaReader()
+        )
+        self._workers.append(asyncio.create_task(self.upkeep.run(), name="upkeep"))
+        self.logger.info(f"Upkeep watching app use ({restored} apps restored from today)")
+
+    async def _announce(self, notice) -> None:
+        """Say an upkeep notice aloud - unless a turn is in progress.
+
+        The island shows it either way (via `_glance_extras`); speech waits
+        for nobody, so talking over a task in progress is simply skipped.
+        """
+        if self._busy or self.tts is None:
+            return
+        try:
+            audio = await self.tts.synthesize(notice.text)
+            if audio:
+                await self._play_audio(audio)
+        except Exception as e:
+            self.logger.debug(f"upkeep notice not spoken: {e}")
+
+    async def _start_hud_server(self) -> None:
+        """Serve telemetry and the command endpoint on loopback.
+
+        Without this the engine publishes into a hub that nothing serves, and
+        the HUD and the island can only ever show `--demo` data. Off with
+        JARVIS_HUD_SERVER=0. A missing fastapi or a taken port is logged and
+        skipped: the display is optional, the assistant is not.
+        """
+        if os.environ.get("JARVIS_HUD_SERVER", "1") == "0" or self.actions is None:
+            return
+        from .ui.server import DEFAULT_HOST, DEFAULT_PORT, serve_in_background
+
+        # uvicorn calls sys.exit when it cannot bind, which would take the
+        # whole assistant down with it. Probe first and skip politely.
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind((DEFAULT_HOST, DEFAULT_PORT))
+        except OSError:
+            self.logger.warning(
+                f"HUD server not started: {DEFAULT_HOST}:{DEFAULT_PORT} is in use"
+            )
+            return
+        finally:
+            probe.close()
+
+        try:
+            server, task = await serve_in_background(
+                hub=self.actions.telemetry,
+                latency=self.actions.latency,
+                bus=self.bus,
+                root=PROJECT_ROOT,
+                engine=self.actions,
+                on_command=self._command_from_ui,
+                glance_extras=self._glance_extras,
+            )
+        except ImportError as e:
+            self.logger.warning(f"HUD server not started: {e}")
+            return
+        self._hud_server = server
+        self._workers.append(task)
+        self.logger.info(f"HUD server on http://{DEFAULT_HOST}:{DEFAULT_PORT}")
+
+    async def _command_from_ui(self, text: str) -> str:
+        """A typed request from an AutoHotkey hotkey or the island.
+
+        Same path as a spoken one - `_respond_to`, the same permission gate -
+        and the same one-turn-at-a-time rule: a hotkey pressed mid-task is
+        refused rather than racing the task already running.
+        """
+        if self._busy:
+            raise RuntimeError("busy with another request")
+        self._busy = True
+        try:
+            self.logger.info(f"User (typed): {text}")
+            return await self._respond_to(text) or ""
+        finally:
+            self._busy = False
 
     def _on_hotkey_pressed(self) -> None:
         """Hotkey callback. Runs on pynput's listener thread, not the event loop."""
@@ -671,6 +1018,17 @@ class JARVIS:
                 f"then {failed.tool} failed: {reason}"
             )
         return f"I could not do that: {task.error or 'no plan was produced'}"
+
+    def _speech_vocabulary(self) -> dict:
+        """initial_prompt + hotwords from contacts and known apps."""
+        from .speech import vocabulary
+        from .tools.computer.apps import KNOWN_APPS
+
+        try:
+            return vocabulary.for_jarvis(PROJECT_ROOT, apps=list(KNOWN_APPS)[:15])
+        except Exception as e:
+            self.logger.debug(f"speech vocabulary unavailable: {e}")
+            return {}
 
     def _stt_language(self) -> str:
         """Map the calibrated language preference to a transcription hint.

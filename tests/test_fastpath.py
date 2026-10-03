@@ -352,3 +352,76 @@ def test_direct_route_decision_under_5ms():
 
     worst = max(samples)
     assert worst < 5.0, f"DIRECT route decision took {worst:.3f}ms, wanted < 5ms"
+
+
+# ---- searching a named media site (2026-10-03) -----------------------------
+#
+# "search X on youtube" used to fall into SEARCH_FILES and search the disk, and
+# "open youtube and search X" fell through to the planner. Both are PLAY: it
+# already lands on the site's search results, which is what "search" means.
+
+
+@pytest.mark.parametrize(
+    "text, query, site",
+    [
+        ("Open YouTube and search Aditya Singh", "aditya singh", "youtube"),
+        ("open youtube and search for lofi beats", "lofi beats", "youtube"),
+        ("search aditya singh on youtube", "aditya singh", "youtube"),
+        ("search for tum hi ho on spotify", "tum hi ho", "spotify"),
+        ("search youtube for aditya singh", "aditya singh", "youtube"),
+        ("youtube pe aditya singh search karo", "aditya singh", "youtube"),
+        ("youtube par lofi beats dhundo", "lofi beats", "youtube"),
+    ],
+)
+def test_site_search_routes_to_play_with_slots(text, query, site):
+    match = classifier.classify(text)
+    assert match.intent is Intent.PLAY
+    assert match.slots == {"query": query, "app": site}
+
+
+def test_site_search_goes_direct_to_the_results_url():
+    decision = FastPathRouter().route("Open YouTube and search Aditya Singh")
+    assert decision.tier == Tier.DIRECT
+    assert decision.tool_name == "browser_navigate"
+    assert decision.tool_args == {
+        "url": "https://www.youtube.com/results?search_query=aditya+singh"
+    }
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "search for my resume",  # no site named: still a file search
+        "search my notes on drive",  # drive has no media URL template
+    ],
+)
+def test_search_without_a_media_site_is_not_play(text):
+    assert classifier.classify(text).intent is not Intent.PLAY
+
+
+def test_site_search_with_a_multi_clause_query_is_not_trusted():
+    match = classifier.classify(
+        "open youtube and search aditya singh and then email it to rahul"
+    )
+    assert match.intent is not Intent.PLAY
+
+
+@pytest.mark.parametrize(
+    "text, query",
+    [
+        ("YouTube pe Aditya Singh ke gaane chala do", "aditya singh gaane"),
+        ("Jarvis YouTube pe Aditya Singh ke gaana chala do.", "aditya singh gaana"),
+        ("youtube par arijit singh chala do", "arijit singh"),
+        ("play aditya singh on youtube", "aditya singh"),
+    ],
+)
+def test_hinglish_play_on_a_named_site_moves_the_site_out_of_the_query(text, query):
+    match = classifier.classify(text)
+    assert match.intent is Intent.PLAY
+    assert match.slots == {"query": query, "app": "youtube"}
+
+
+def test_misheard_pe_as_p_does_not_leak_into_the_query():
+    match = classifier.classify("Jarvis Spotify P Lofi music chala do")
+    assert match.intent is Intent.PLAY
+    assert match.slots == {"query": "lofi music", "app": "spotify"}

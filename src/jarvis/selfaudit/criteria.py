@@ -535,7 +535,7 @@ def probe_context_fenced(root: Path) -> Measurement:
     fenced = []
     for name in collections:
         block = re.search(
-            rf"self\.{name}.*?(?=\n\s*if self\.|\n\s*return)", text, re.DOTALL
+            rf"if self\.{name}:.*?(?=\n\s*if self\.|\n\s*return)", text, re.DOTALL
         )
         if block and "fence(" in block.group(0):
             fenced.append(name)

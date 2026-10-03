@@ -227,6 +227,93 @@ class LMStudioProvider(Provider):
         )
 
 
+def _keep_alive_value(raw: Any) -> Any:
+    """Ollama takes seconds as a number or a duration string ("30m")."""
+    text = str(raw).strip()
+    try:
+        return int(text)
+    except ValueError:
+        return text
+
+
+class OllamaProvider(LMStudioProvider):
+    """Local models served by Ollama, through its OpenAI-compatible /v1.
+
+    Same wire protocol as LM Studio, with two differences that matter:
+
+    - Ollama's /v1/models lists every *installed* model, not what is loaded.
+      LM Studio's "follow whatever is loaded" fallback would therefore pick an
+      arbitrary installed model; here the configured one is used whenever it
+      is installed, and the fallback only applies when it is not.
+    - Residency is set on the native API, not /v1. `pin()` loads the model
+      with `keep_alive` (-1 = until released), so the first token stays at
+      the warm figure - measured 66 ms for qwen3:4b on this RTX 3050, against
+      3.7 s from cold. `release()` unloads it at shutdown and gives the VRAM
+      back, so pinning never outlives JARVIS.
+    """
+
+    name = "ollama"
+
+    def __init__(
+        self,
+        base_url: str = "http://localhost:11434/v1",
+        model: str = "qwen3:4b-instruct",
+        keep_alive: str = "-1",
+    ):
+        super().__init__(base_url=base_url, model=model)
+        self.keep_alive = keep_alive
+
+    @property
+    def native_url(self) -> str:
+        url = self.base_url.rstrip("/")
+        return url[: -len("/v1")] if url.endswith("/v1") else url
+
+    async def status(self) -> Status:
+        try:
+            installed = [m.id for m in (await self._get_client().models.list()).data]
+        except Exception as e:
+            self.detail = f"no server at {self.base_url} ({type(e).__name__})"
+            return Status.UNAVAILABLE
+
+        if self.model in installed:
+            self.detail = f"serving {self.model}"
+            return Status.AVAILABLE
+
+        chat = [m for m in installed if "embed" not in m.lower()]
+        if not chat:
+            self.detail = (
+                f"server up, but no chat model installed ({', '.join(installed) or 'none'}); "
+                f"run: ollama pull {self.model}"
+            )
+            return Status.UNSUPPORTED
+        self.detail = f"{self.model!r} not installed; using {chat[0]}"
+        self.model = chat[0]
+        return Status.AVAILABLE
+
+    async def _set_residency(self, keep_alive: Any) -> bool:
+        """POST /api/generate with no prompt: loads (or unloads) and nothing else."""
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=120.0) as client:
+                response = await client.post(
+                    f"{self.native_url}/api/generate",
+                    json={"model": self.model, "keep_alive": keep_alive},
+                )
+            return response.status_code == 200
+        except Exception as e:
+            logger.debug(f"ollama residency change failed: {e}")
+            return False
+
+    async def pin(self) -> bool:
+        """Keep the model in VRAM for `keep_alive` (until release by default)."""
+        return await self._set_residency(_keep_alive_value(self.keep_alive))
+
+    async def release(self) -> bool:
+        """Unload now. Called at shutdown so VRAM is not held after JARVIS exits."""
+        return await self._set_residency(0)
+
+
 class AnthropicProvider(Provider):
     """Claude, for planning that a small local model cannot do reliably."""
 
@@ -692,6 +779,32 @@ class ModelRouter:
         availability = await self.refresh_availability()
         return any(availability.values())
 
+    async def pin_local(self) -> List[str]:
+        """Pin every usable provider that supports residency (Ollama).
+
+        Returns the names pinned. Called after `warm`: warming pays the load,
+        pinning stops the server unloading the model again after its default
+        five idle minutes - which would turn the next command back into a
+        multi-second cold start.
+        """
+        pinned = []
+        for provider in self.providers:
+            pin = getattr(provider, "pin", None)
+            if pin is not None and self._availability.get(provider.name, False):
+                if await pin():
+                    pinned.append(provider.name)
+        return pinned
+
+    async def release_local(self) -> List[str]:
+        """Undo `pin_local`: unload, so VRAM is free once JARVIS has stopped."""
+        released = []
+        for provider in self.providers:
+            release = getattr(provider, "release", None)
+            if release is not None and self._availability.get(provider.name, False):
+                if await release():
+                    released.append(provider.name)
+        return released
+
     async def warm(self, timeout: float = 120.0) -> Dict[str, Any]:
         """Force the chosen model to actually load, before a user is waiting.
 
@@ -785,6 +898,17 @@ class ModelRouter:
 def build_default_router(bus=None, config=None) -> ModelRouter:
     """Router with every provider that could plausibly work here."""
     router = ModelRouter(bus=bus)
+
+    # Ollama first: on this machine it is the measured fast path (qwen3:4b,
+    # 100% GPU, 66 ms to first token warm). LM Studio stays registered after
+    # it, so whichever local server is actually running is the one used.
+    ollama = config.get_ollama_config() if config is not None else {"enabled": True}
+    if ollama["enabled"]:
+        router.register(
+            OllamaProvider(
+                **{k: ollama[k] for k in ("base_url", "model", "keep_alive") if k in ollama}
+            )
+        )
 
     base_url = "http://localhost:1234/v1"
     model = "qwen2.5-7b-instruct"

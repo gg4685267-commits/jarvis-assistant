@@ -513,3 +513,69 @@ async def test_open_application_still_reports_an_unknown_program(tmp_path):
         await OpenApplicationTool().run(
             {"name": "definitely_not_installed_xyz"}, ToolContext()
         )
+
+
+# ---- "Jarvis open youtube" (2026-10-04) -------------------------------------
+# Heard perfectly, then failed: YouTube is a website, not a program, and
+# open_application only knew programs. Installed apps still come first -
+# WhatsApp desktop is a Store app and must not turn into WhatsApp Web.
+
+
+def _nothing_installed(monkeypatch, store=None):
+    from jarvis.tools.computer import apps
+
+    monkeypatch.setattr(apps, "resolve_app", lambda name: None)
+    monkeypatch.setattr(apps, "find_start_menu_shortcut", lambda name: None)
+    monkeypatch.setattr(apps, "find_store_app", lambda name: (store or {}).get(name))
+    opened, launched = [], []
+    monkeypatch.setattr("os.startfile", opened.append, raising=False)
+    monkeypatch.setattr(apps.subprocess, "Popen", lambda cmd, **kw: launched.append(cmd))
+    return apps, opened, launched
+
+
+@pytest.mark.asyncio
+async def test_open_youtube_opens_the_website_when_no_program_has_that_name(monkeypatch):
+    apps, opened, launched = _nothing_installed(monkeypatch)
+
+    result = await apps.OpenApplicationTool().run({"name": "youtube"}, ToolContext())
+
+    assert result.ok and result.output["kind"] == "website"
+    assert opened == ["https://www.youtube.com/"]
+    assert launched == []
+
+
+@pytest.mark.asyncio
+async def test_open_whatsapp_prefers_the_installed_store_app(monkeypatch):
+    app_id = "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
+    apps, opened, launched = _nothing_installed(monkeypatch, store={"whatsapp": app_id})
+
+    result = await apps.OpenApplicationTool().run({"name": "whatsapp"}, ToolContext())
+
+    assert result.ok and result.output["kind"] == "store app"
+    assert launched == [["explorer.exe", f"shell:AppsFolder\{app_id}"]]
+    assert opened == []  # not WhatsApp Web
+
+
+@pytest.mark.asyncio
+async def test_a_site_name_inside_another_word_is_not_that_site(monkeypatch):
+    """'x' is Twitter's key; 'excel' contains an x. A missing Excel is an
+    error, not a trip to Twitter."""
+    apps, opened, _ = _nothing_installed(monkeypatch)
+
+    with pytest.raises(ToolError, match="could not find an application"):
+        await apps.OpenApplicationTool().run({"name": "excel"}, ToolContext())
+    assert opened == []
+
+
+def test_store_app_names_match_exactly_before_partially():
+    from jarvis.tools.computer.apps import match_store_app
+
+    store = [
+        ("WhatsApp Beta", "Beta!App"),
+        ("WhatsApp", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"),
+        ("Calculator", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+    ]
+    assert match_store_app("whatsapp", store) == "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App"
+    assert match_store_app("calc", store) == "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+    assert match_store_app("youtube", store) is None
+    assert match_store_app("", store) is None

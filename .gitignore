@@ -18,3 +18,6 @@ src/jarvis/ui/app/dist/
 # appended on every run - which meant the scorer permanently dirtied the very
 # working tree it was checking, so C21 could never pass no matter what.
 .selfaudit/
+
+# Third-party bridges (whatsapp-mcp keeps a SQLite copy of your messages here)
+vendor/

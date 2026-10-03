@@ -23,6 +23,7 @@ from typing import Dict, Optional, Pattern, Tuple
 
 from ..tools.computer.apps import KNOWN_APPS
 from .hinglish import to_english
+from .media import known_site
 from .phone_intents import match as phone_match
 
 logger = logging.getLogger("jarvis.fastpath")
@@ -92,6 +93,7 @@ _FILLER_RE = re.compile(
 #: rewriter does not know still has to survive intact for the planner.
 _PUNCT_RE = re.compile(r"[^\w\s./:\-ऀ-ॿ]")
 _WHITESPACE_RE = re.compile(r"\s+")
+_TRAILING_STOP_RE = re.compile(r"\s*[.!?]+$")
 
 
 def normalize(text: str) -> str:
@@ -101,12 +103,18 @@ def normalize(text: str) -> str:
     `hinglish.to_english`. Pure English comes back from that call untouched,
     so the English path pays only a cheap Devanagari scan.
     """
-    cleaned = to_english(str(text or ""))
+    # The wake word goes before the Hinglish rewrite as well as after: the
+    # rewrite moves the verb to the front, so "Jarvis, YouTube pe X chala do"
+    # became "play jarvis youtube pe x" and the wake word was never first.
+    cleaned = to_english(_WAKE_RE.sub("", str(text or "")))
     cleaned = _WAKE_RE.sub("", cleaned)
     cleaned = _FILLER_RE.sub(" ", cleaned)
     cleaned = cleaned.lower().replace("'", "")
     cleaned = _PUNCT_RE.sub(" ", cleaned)
-    return _WHITESPACE_RE.sub(" ", cleaned).strip()
+    cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
+    # Sentence-final punctuation is not part of any slot ("aditya singh."),
+    # and the rewrite can leave it detached (" ."). Dots inside a domain stay.
+    return _TRAILING_STOP_RE.sub("", cleaned)
 
 
 #: A bare domain or URL, optionally with a path. Used both to recognise a
@@ -191,7 +199,33 @@ _COPY_TEXT_RE = re.compile(
 #: *who* was meant is `graph.people.PersonRegistry`'s job, where a bare first
 #: name scores below the confidence floor and comes back as a question rather
 #: than a recipient. Classification says only that someone was addressed.
-_SEND_VERBS = r"(?:message|msg|text|whatsapp|tell|ping)"
+_SEND_VERBS = (
+    r"(?:(?:send|drop|shoot)(?: an?)? (?:message|msg|text|whatsapp)(?: message)? to"
+    r"|message|msg|text|whatsapp|tell|ping)"
+)
+#: The raw-text twin of `_SEND_VERBS`: same words, any whitespace.
+_RAW_SEND_VERBS = _SEND_VERBS.replace(" ", r"\s+")
+
+#: Hinglish "Rahul ko message bhejo ki ...". `hinglish.to_english` turns it
+#: into "send rahul message ..." (ko and ki dropped); the raw twin recovers
+#: the body as spoken.
+_SEND_HINGLISH_RE = re.compile(
+    r"^send (?P<person>\S+) (?:message|msg|whatsapp|text)(?: message)? (?P<message>.+)$"
+)
+_RAW_SEND_HINGLISH_RE = re.compile(
+    r"^\s*(?P<person>\S+)\s+ko\s+(?:whatsapp\s+)?(?:message|msg|text|whatsapp)?\s*"
+    r"bhej(?:o|\s*do|\s*dijiye|\s*de)?\s+(?:ki\s+|that\s+)?(?P<message>.+)$",
+    re.IGNORECASE,
+)
+
+#: Hinglish "tell X that Y": "maa ko bolo ki khana ready hai", "mummy ko bata
+#: do ki ...". `to_english` leaves these untranslated, so one pattern serves
+#: both the normalised and the raw text (the raw one keeps the body's case).
+_TELL_VERBS = r"(?:bolo|bol\s+do|bol\s+dena|batao|bata\s+do|bata\s+dena|keh\s+do|kaho)"
+_TELL_HINGLISH_RE = re.compile(
+    rf"^\s*(?P<person>\S+)\s+ko\s+{_TELL_VERBS}\s+(?:ki\s+)?(?P<message>.+)$",
+    re.IGNORECASE,
+)
 _SEND_MESSAGE_THAT_RE = re.compile(
     rf"^{_SEND_VERBS} (?P<person>.+?) (?:that|saying|to say) (?P<message>.+)$"
 )
@@ -205,11 +239,11 @@ _SEND_MESSAGE_BARE_RE = re.compile(
 #: be a small daily insult. Classification still happens on normalised text;
 #: only the body is recovered from the raw string.
 _RAW_SEND_THAT_RE = re.compile(
-    rf"^\s*{_SEND_VERBS}\s+(?P<person>.+?)\s+(?:that|saying|to say)\s+(?P<message>.+)$",
+    rf"^\s*{_RAW_SEND_VERBS}\s+(?P<person>.+?)\s+(?:that|saying|to say),?\s+(?P<message>.+)$",
     re.IGNORECASE,
 )
 _RAW_SEND_BARE_RE = re.compile(
-    rf"^\s*{_SEND_VERBS}\s+(?P<person>\S+)\s+(?P<message>.+)$", re.IGNORECASE
+    rf"^\s*{_RAW_SEND_VERBS}\s+(?P<person>\S+)\s+(?P<message>.+)$", re.IGNORECASE
 )
 
 
@@ -224,13 +258,16 @@ _NOT_A_RECIPIENT = frozenset({
     "you", "yourself", "him", "her", "them", "it", "they",
     "everyone", "everybody", "anyone", "anybody",
     "someone", "somebody", "nobody", "no one",
+    # Hinglish: "mujhe bolo ki ..." is a request to JARVIS, "sabko ..." names
+    # no single conversation.
+    "mujhe", "mujhko", "hume", "humein", "hamein", "tumhe", "aapko", "sabko", "kisiko",
 })
 
 
 def raw_message_body(raw: str) -> str:
     """Recover a message body from the untouched request, punctuation intact."""
     stripped = _WAKE_RE.sub("", str(raw or "")).strip()
-    for pattern in (_RAW_SEND_THAT_RE, _RAW_SEND_BARE_RE):
+    for pattern in (_RAW_SEND_THAT_RE, _RAW_SEND_HINGLISH_RE, _TELL_HINGLISH_RE, _RAW_SEND_BARE_RE):
         found = pattern.match(stripped)
         if found:
             return found.group("message").strip()
@@ -244,6 +281,29 @@ _PLAY_ON_RE = re.compile(
     r"^(?:play|put on) (?P<query>.+?) (?:on|in) (?P<app>[a-z0-9 ]+)$"
 )
 _PLAY_RE = re.compile(r"^(?:play|put on) (?P<query>.+)$")
+#: The postposition is optional: `hinglish.to_english` drops "par" as filler
+#: but keeps "pe". `known_site` is what makes the first word a site.
+#: "p" is speech recognition's spelling of a clipped "pe" ("Spotify P lofi").
+_PLAY_SITE_FIRST_RE = re.compile(r"^(?P<app>[a-z0-9]+) (?:(?:pe|par|pr|p|on|me|mein) )?(?P<query>.+)$")
+
+#: Searching a named media site. These are PLAY because PLAY already lands on
+#: the site's search results - which is exactly what "search X on youtube"
+#: asks for. Without them, "search X on youtube" was read as SEARCH_FILES and
+#: searched the disk, and "open youtube and search X" went to the planner.
+#: The site must be in `media.MEDIA_SITES`; anything else is left alone.
+_SITE_SEARCH_PATTERNS: Tuple[Pattern, ...] = (
+    re.compile(r"^(?:open|go to|launch) (?P<app>[a-z0-9]+) and search(?: for)? (?P<query>.+)$"),
+    re.compile(r"^search(?: for)? (?P<query>.+?) (?:on|in) (?P<app>[a-z0-9]+)$"),
+    re.compile(r"^search (?P<app>[a-z0-9]+) for (?P<query>.+)$"),
+    # What `hinglish.to_english` makes of "youtube par X dhundo": the postposition
+    # is dropped and the verb moved first, giving "find youtube X".
+    re.compile(r"^(?:find|search) (?P<app>[a-z0-9]+) (?P<query>.+)$"),
+    # Hinglish: "youtube pe X search karo", "youtube par X dhundo".
+    re.compile(
+        r"^(?P<app>[a-z0-9]+) (?:pe|par|pr|me|mein) (?P<query>.+?) "
+        r"(?:search|dhundo|dhoondo|khojo)(?: karo| kar do| kijiye| kro)?$"
+    ),
+)
 
 _GO_TO_RE = re.compile(r"^(?:go to|visit|navigate to|browse to) (?P<target>.+)$")
 
@@ -297,6 +357,7 @@ class IntentClassifier:
             # unchanged - "what's the status" stays a task question.
             or self._match_phone(normalized, raw)
             or self._match_play(normalized)
+            or self._match_site_search(normalized)
             or self._match_send_message(normalized)
             or self._match_run_workflow(normalized)
             or self._match_switch_app(normalized)
@@ -363,8 +424,29 @@ class IntentClassifier:
         found = _PLAY_RE.match(text)
         if found:
             query = found.group("query").strip()
+            # Hinglish puts the site first: "YouTube pe X chala do" becomes
+            # "play youtube pe x". Without this the site leaks into the search
+            # terms and YouTube is searched for "youtube pe x".
+            site_first = _PLAY_SITE_FIRST_RE.match(query)
+            if site_first and known_site(site_first.group("app")):
+                inner = site_first.group("query").strip()
+                if inner and _slot_is_reasonable(inner):
+                    return Intent.PLAY, 0.9, {"query": inner, "app": site_first.group("app")}
             if query and _slot_is_reasonable(query):
                 return Intent.PLAY, 0.8, {"query": query, "app": ""}
+        return None
+
+    @staticmethod
+    def _match_site_search(text: str) -> Optional[Tuple[Intent, float, Dict[str, str]]]:
+        """Match "search X on <media site>" in its common shapes, as PLAY."""
+        for pattern in _SITE_SEARCH_PATTERNS:
+            found = pattern.match(text)
+            if not found:
+                continue
+            query = found.group("query").strip()
+            app = found.group("app").strip()
+            if known_site(app) and _slot_is_reasonable(query):
+                return Intent.PLAY, 0.9, {"query": query, "app": app}
         return None
 
     @staticmethod
@@ -379,6 +461,8 @@ class IntentClassifier:
         """
         for pattern, confidence in (
             (_SEND_MESSAGE_THAT_RE, 0.85),
+            (_SEND_HINGLISH_RE, 0.8),
+            (_TELL_HINGLISH_RE, 0.8),
             (_SEND_MESSAGE_BARE_RE, 0.7),
         ):
             found = pattern.match(text)

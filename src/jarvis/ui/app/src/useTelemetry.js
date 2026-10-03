@@ -15,11 +15,13 @@ import { useEffect, useRef, useState } from 'react';
  *    carries only what actually changes the DOM - connection status, phase
  *    name, the numbers in the readout.
  */
-export function useTelemetry(url = 'ws://127.0.0.1:8787/ws/telemetry') {
+export function useTelemetry(url = 'ws://127.0.0.1:8787/ws/telemetry', { glance: wantsGlance = false } = {}) {
   const live = useRef({ phase: 'IDLE', intent: '', tier: '', spans: {}, seq: 0 });
   const [status, setStatus] = useState('connecting');
   const [phase, setPhase] = useState('IDLE');
   const [readout, setReadout] = useState({ intent: '', tier: '', lastMs: 0, dropped: 0 });
+  // The wing snapshot (server.py, ?glance=1): once a second, so plain state.
+  const [glance, setGlance] = useState(null);
 
   useEffect(() => {
     let socket = null;
@@ -30,7 +32,9 @@ export function useTelemetry(url = 'ws://127.0.0.1:8787/ws/telemetry') {
 
     const connect = () => {
       if (closed) return;
-      socket = new WebSocket(url);
+      const target = new URL(url);
+      if (wantsGlance) target.searchParams.set('glance', '1');
+      socket = new WebSocket(target.toString());
 
       socket.onopen = () => {
         delay = 500;
@@ -45,6 +49,10 @@ export function useTelemetry(url = 'ws://127.0.0.1:8787/ws/telemetry') {
           return; // a malformed frame is a dropped frame, not a crash
         }
 
+        if (message.type === 'glance') {
+          setGlance(message);
+          return;
+        }
         if (message.type === 'heartbeat') {
           setReadout((r) => ({ ...r, dropped: message.dropped ?? r.dropped }));
           return;
@@ -86,7 +94,7 @@ export function useTelemetry(url = 'ws://127.0.0.1:8787/ws/telemetry') {
       if (retry) clearTimeout(retry);
       if (socket) socket.close();
     };
-  }, [url]);
+  }, [url, wantsGlance]);
 
-  return { live, status, phase, readout };
+  return { live, status, phase, readout, glance };
 }

@@ -27,6 +27,44 @@ const IS_DEV = !app.isPackaged;
 const INTERACT_HOTKEY = process.env.JARVIS_HUD_HOTKEY || 'Control+Shift+J';
 /** Hides/shows without tearing down the WebSocket or the GL context. */
 const VISIBILITY_HOTKEY = process.env.JARVIS_HUD_VISIBILITY_HOTKEY || 'Control+Shift+H';
+/** Hides/shows the island. */
+const ISLAND_HOTKEY = process.env.JARVIS_ISLAND_HOTKEY || 'Control+Shift+K';
+
+/**
+ * Which surfaces to open: `hud` (the full-screen overlay), `island` (the
+ * top-centre pill), or `both`. `--shell=island` on the command line wins over
+ * JARVIS_SHELL, so npm scripts can pick one without a cross-env dependency.
+ */
+const SHELL = (
+  (process.argv.find((a) => a.startsWith('--shell=')) || '').slice('--shell='.length) ||
+  process.env.JARVIS_SHELL ||
+  'hud'
+).toLowerCase();
+
+/**
+ * The island window is larger than the pill it draws: the transparent margin
+ * is where the pill grows into when it expands, and it is click-through, so
+ * the desktop underneath never notices it.
+ */
+const ISLAND_SIZE = { width: 660, height: 240 };
+
+/** The packaged `file://` origin is opaque, so the backend wants its token. */
+const HUD_TOKEN = process.env.JARVIS_HUD_TOKEN || '';
+
+/** The runtime's command endpoint (src/jarvis/ui/server.py). */
+const JARVIS_API = process.env.JARVIS_API || 'http://127.0.0.1:8787';
+
+/**
+ * The island's quick actions. The renderer sends only an id; the text JARVIS
+ * runs lives here, so a compromised page can choose among these and nothing
+ * else. Each runs through the runtime's normal router and permission gate.
+ */
+const QUICK_ACTIONS = {
+  youtube: { text: 'open youtube.com', label: 'Island · YouTube' },
+  whatsapp: { text: 'open whatsapp', label: 'Island · WhatsApp' },
+  screen: { text: "what's on my screen", label: 'Island · Read screen' },
+  status: { text: "how's the task going", label: 'Island · Task status' },
+};
 
 // Let the compositor hand this straight to the GPU. Without these an
 // always-on-top transparent surface is composited on the CPU on Windows and
@@ -39,6 +77,8 @@ app.commandLine.appendSwitch('enable-features', 'CanvasOopRasterization');
 /** @type {BrowserWindow | null} */
 let hudWindow = null;
 let interactive = false;
+/** @type {BrowserWindow | null} */
+let islandWindow = null;
 
 function createWindow() {
   const { bounds } = screen.getPrimaryDisplay();
@@ -110,6 +150,113 @@ function setClickThrough(ignore) {
   hudWindow.webContents.send('hud:interactive', interactive);
 }
 
+/** Top-centre of the primary display, flush with the top edge, under the camera. */
+function islandBounds() {
+  const { bounds } = screen.getPrimaryDisplay();
+  return {
+    x: Math.round(bounds.x + (bounds.width - ISLAND_SIZE.width) / 2),
+    y: bounds.y,
+    ...ISLAND_SIZE,
+  };
+}
+
+/**
+ * The Dynamic-Island surface: a small always-on-top window holding a pill
+ * that grows while JARVIS listens, thinks or acts, and collapses when idle.
+ *
+ * It is click-through like the HUD, but the renderer asks for the mouse while
+ * the cursor is over the pill itself (`island:set-interactive`), so the pill is
+ * clickable and the transparent margin around it never is. It cannot navigate
+ * or open windows: it draws telemetry and nothing else.
+ */
+function createIslandWindow() {
+  islandWindow = new BrowserWindow({
+    ...islandBounds(),
+    transparent: true,
+    frame: false,
+    alwaysOnTop: true,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    focusable: false,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  islandWindow.setAlwaysOnTop(true, 'screen-saver');
+  islandWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  islandWindow.setIgnoreMouseEvents(true, { forward: true });
+
+  const contents = islandWindow.webContents;
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (event) => event.preventDefault());
+
+  // Where to load the island from, best first. The copy JARVIS serves shares
+  // its origin, so its socket needs no token; file:// is the last resort - an
+  // opaque origin the backend refuses unless JARVIS_HUD_TOKEN is set.
+  const withToken = (base) => {
+    const url = new URL(base);
+    if (HUD_TOKEN) url.searchParams.set('token', HUD_TOKEN);
+    return url.toString();
+  };
+  const SERVED = withToken(new URL('/hud/island.html', JARVIS_API));
+  const candidates = [
+    ...(IS_DEV ? [withToken(new URL('/island.html', DEV_URL))] : []),
+    SERVED,
+    `file://${path.join(__dirname, 'app', 'dist', 'island.html').replace(/\\/g, '/')}${HUD_TOKEN ? `?token=${encodeURIComponent(HUD_TOKEN)}` : ''}`,
+  ];
+  let attempt = 0;
+
+  contents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
+    if (!isMainFrame || attempt >= candidates.length - 1) return;
+    attempt += 1;
+    console.warn(`island could not load ${url} (${code} ${description}); trying ${candidates[attempt]}`);
+    islandWindow.loadURL(candidates[attempt]);
+  });
+
+  // Started before JARVIS? Then it fell back to file://. Move to the served
+  // copy as soon as the runtime answers, rather than staying offline forever.
+  const upgrade = setInterval(async () => {
+    if (!islandWindow) return clearInterval(upgrade);
+    if (!contents.getURL().startsWith('file://')) return;
+    try {
+      const health = await fetch(new URL('/health', JARVIS_API), { signal: AbortSignal.timeout(1000) });
+      if (health.ok) islandWindow.loadURL(SERVED);
+    } catch {
+      // not running yet
+    }
+  }, 5000);
+
+  islandWindow.loadURL(candidates[0]);
+
+  // Keep it under the camera when the resolution or scaling changes.
+  screen.on('display-metrics-changed', () => {
+    if (islandWindow) islandWindow.setBounds(islandBounds());
+  });
+
+  islandWindow.on('closed', () => {
+    islandWindow = null;
+  });
+}
+
+function registerIslandHotkey() {
+  globalShortcut.register(ISLAND_HOTKEY, () => {
+    if (!islandWindow) return;
+    if (islandWindow.isVisible()) islandWindow.hide();
+    else islandWindow.showInactive();
+  });
+}
+
 function registerHotkeys() {
   globalShortcut.register(INTERACT_HOTKEY, () => setClickThrough(interactive));
 
@@ -122,12 +269,23 @@ function registerHotkeys() {
   });
 }
 
+const WANT_HUD = SHELL === 'hud' || SHELL === 'both';
+const WANT_ISLAND = SHELL === 'island' || SHELL === 'both';
+
 app.whenReady().then(() => {
-  createWindow();
-  registerHotkeys();
+  if (WANT_HUD) {
+    createWindow();
+    registerHotkeys();
+  }
+  if (WANT_ISLAND) {
+    createIslandWindow();
+    registerIslandHotkey();
+  }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length > 0) return;
+    if (WANT_HUD) createWindow();
+    if (WANT_ISLAND) createIslandWindow();
   });
 });
 
@@ -141,3 +299,46 @@ ipcMain.handle('hud:set-interactive', (_event, value) => {
 });
 
 ipcMain.handle('hud:quit', () => app.quit());
+
+// Only the island's own renderer may toggle the island, and only its mouse
+// handling - the pill takes clicks while hovered and gives them back after.
+ipcMain.handle('island:set-interactive', (event, value) => {
+  if (!islandWindow || event.sender !== islandWindow.webContents) return false;
+  islandWindow.setIgnoreMouseEvents(!value, { forward: true });
+  return Boolean(value);
+});
+
+// "Hey Jarvis" or a double clap: bring the island back if Ctrl+Shift+K hid it.
+// showInactive, never show: popping up must not steal focus from what the
+// user is typing into.
+ipcMain.handle('island:reveal', (event) => {
+  if (!islandWindow || event.sender !== islandWindow.webContents) return false;
+  if (!islandWindow.isVisible()) islandWindow.showInactive();
+  return true;
+});
+
+// Quick actions: an id from the island, a request to the runtime. The fetch
+// runs here in the main process, which sends no Origin - the renderer never
+// talks to the command endpoint itself.
+ipcMain.handle('island:action', async (event, id) => {
+  if (!islandWindow || event.sender !== islandWindow.webContents) {
+    return { ok: false, error: 'not the island' };
+  }
+  const action = Object.prototype.hasOwnProperty.call(QUICK_ACTIONS, id) ? QUICK_ACTIONS[id] : null;
+  if (!action) return { ok: false, error: `unknown action ${String(id)}` };
+
+  const url = new URL('/api/command', JARVIS_API);
+  if (HUD_TOKEN) url.searchParams.set('token', HUD_TOKEN);
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Jarvis-Client': 'island' },
+      body: JSON.stringify(action),
+      signal: AbortSignal.timeout(120000),
+    });
+    const body = await response.json().catch(() => ({}));
+    return response.ok ? { ok: true, ...body } : { ok: false, error: body.error || `HTTP ${response.status}` };
+  } catch (e) {
+    return { ok: false, error: `JARVIS not reachable: ${e.message}` };
+  }
+});

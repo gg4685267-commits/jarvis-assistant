@@ -45,9 +45,11 @@ logger = logging.getLogger("jarvis.tool.whatsapp")
 #: a code change.
 DEFAULT_BASE_URL = os.environ.get("JARVIS_WHATSAPP_BRIDGE", "http://127.0.0.1:8080")
 
-#: The bridge's local message store. Read-only from here, always.
+#: The bridge's local message store. Read-only from here, always. The bridge
+#: writes `store/messages.db` relative to its own directory, and
+#: scripts/setup_whatsapp_mcp.ps1 clones it under vendor/.
 DEFAULT_DB_PATH = os.environ.get(
-    "JARVIS_WHATSAPP_DB", "./data/whatsapp/messages.db"
+    "JARVIS_WHATSAPP_DB", "./vendor/whatsapp-mcp/whatsapp-bridge/store/messages.db"
 )
 
 #: How long to wait on the bridge before calling it unreachable.

@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
+from pathlib import Path
 from typing import Any, Optional
 
 logger = logging.getLogger("jarvis.speech.local")
@@ -22,7 +25,87 @@ logger = logging.getLogger("jarvis.speech.local")
 #: Size/accuracy trade-offs. `base` transcribes a short command in well under a
 #: second on CPU and is accurate enough for commands; `small` is noticeably
 #: better on accented speech at roughly triple the time.
-MODEL_SIZES = ("tiny", "base", "small", "medium", "large-v3")
+MODEL_SIZES = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo")
+
+#: Where this machine keeps its models (C: is nearly full).
+DEFAULT_MODEL_DIR = r"D:\jarvis-stack\whisper"
+
+
+#: NVIDIA's cuBLAS / cuDNN wheels, installed with `pip --target` so neither
+#: the system PATH nor the interpreter's site-packages (on a full C:) changed.
+DEFAULT_CUDA_DIR = r"D:\jarvis-stack\cuda"
+_cuda_registered = False
+
+
+def register_cuda_libraries() -> bool:
+    """Make the CUDA DLLs findable by CTranslate2, for this process only.
+
+    Must run before faster_whisper/ctranslate2 load cuBLAS. Adds each
+    nvidia/*/bin folder to the DLL search path and to this process's PATH
+    (CTranslate2 loads some libraries by plain name). Returns whether any
+    folder was found.
+    """
+    global _cuda_registered
+    if _cuda_registered:
+        return True
+    root = os.environ.get("JARVIS_CUDA_DIR") or DEFAULT_CUDA_DIR
+    bins = sorted(Path(root, "nvidia").glob("*/bin")) if os.path.isdir(root) else []
+    for folder in bins:
+        try:
+            os.add_dll_directory(str(folder))
+        except (OSError, AttributeError):
+            pass
+        os.environ["PATH"] = str(folder) + os.pathsep + os.environ.get("PATH", "")
+    _cuda_registered = bool(bins)
+    return _cuda_registered
+
+
+def choose_device() -> str:
+    """cuda when forced or when the libraries and a GPU are both present."""
+    forced = os.environ.get("JARVIS_STT_DEVICE", "").strip().lower()
+    if forced in ("cpu", "cuda"):
+        if forced == "cuda":
+            register_cuda_libraries()
+        return forced
+    if not register_cuda_libraries():
+        return "cpu"
+    try:
+        import ctranslate2
+
+        return "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+    except Exception:
+        return "cpu"
+
+
+#: Best model per device, measured on this machine (RTX 3050, 8 spoken
+#: English/Hinglish commands, same vocabulary):
+#:   base  / cpu   6/8 understood, ~700 ms per command
+#:   turbo / cuda  7/8 understood, ~430 ms per command (3.9 s first call),
+#:                 4.9 of 6 GB VRAM together with qwen3:4b
+#: Turbo on CPU would cost seconds per command, so it is a GPU-only default.
+GPU_MODEL = "large-v3-turbo"
+CPU_MODEL = "base"
+
+
+def recommended_model(device: str) -> str:
+    """Turbo on a GPU when it is downloaded; base otherwise."""
+    if device == "cuda" and LocalSpeechToText(model_size=GPU_MODEL, device="cpu").is_downloaded():
+        return GPU_MODEL
+    return CPU_MODEL
+
+
+def default_model_dir() -> Optional[str]:
+    """JARVIS_WHISPER_DIR, else D:/jarvis-stack/whisper if it exists, else
+    faster-whisper's own cache.
+
+    Not the environment variable alone: a shell opened before it was set
+    does not see it, and the model then looks "not downloaded" - voice
+    degrades silently depending on which terminal started JARVIS.
+    """
+    configured = os.environ.get("JARVIS_WHISPER_DIR")
+    if configured:
+        return configured
+    return DEFAULT_MODEL_DIR if os.path.isdir(DEFAULT_MODEL_DIR) else None
 
 
 class LocalSpeechToText:
@@ -32,14 +115,66 @@ class LocalSpeechToText:
         self,
         model_size: str = "base",
         language: str = "en",
-        compute_type: str = "int8",
+        compute_type: Optional[str] = None,
+        download_root: Optional[str] = None,
+        device: Optional[str] = None,
+        initial_prompt: Optional[str] = None,
+        hotwords: Optional[str] = None,
     ):
         self.model_size = model_size if model_size in MODEL_SIZES else "base"
         self.language = language
-        self.compute_type = compute_type
+        #: "cuda" when the NVIDIA libraries are present and a GPU is visible,
+        #: else "cpu". JARVIS_STT_DEVICE=cpu|cuda forces it.
+        self.device = device or choose_device()
+        if self.device == "cuda":
+            # Also when the caller chose cuda explicitly: without this the
+            # first transcription fails with "cublas64_12.dll is not found".
+            register_cuda_libraries()
+        #: int8 on CPU; int8_float16 on GPU - about half the VRAM of float16,
+        #: which matters on a 6 GB card that also holds the LLM.
+        self.compute_type = compute_type or ("int8_float16" if self.device == "cuda" else "int8")
+        #: Where models live. JARVIS_WHISPER_DIR wins, so they can sit on a
+        #: roomier drive than the HuggingFace cache under the user profile.
+        self.download_root = download_root or default_model_dir()
+        #: Vocabulary bias (speech/vocabulary.py). Measured to turn mangled
+        #: Hinglish and names into correct text at no measurable cost.
+        self.initial_prompt = initial_prompt or None
+        self.hotwords = hotwords or None
         self._model = None
         self._lock = asyncio.Lock()
         self.logger = logger
+
+    def is_downloaded(self) -> bool:
+        """Whether the model is already on disk - checked without a network call."""
+        try:
+            from faster_whisper.utils import download_model
+
+            download_model(self.model_size, output_dir=None, local_files_only=True,
+                           cache_dir=self.download_root)
+            return True
+        except Exception:
+            return False
+
+    async def warm(self) -> Optional[float]:
+        """Load the model now, if it is already on disk. Returns ms, or None.
+
+        Loading lazily makes the first spoken command pay the load - seconds,
+        on a person who is waiting. Warming at startup moves that cost to
+        where nobody is waiting. It never downloads: a 75-460 MB fetch is a
+        decision for the user, not a side effect of starting up.
+        """
+        if self._model is not None:
+            return 0.0
+        if not self.is_downloaded():
+            self.logger.warning(
+                f"speech model {self.model_size!r} is not downloaded; the first voice "
+                "command would fetch it. Run: python -m jarvis.speech.local_stt --download "
+                f"{self.model_size}"
+            )
+            return None
+        started = time.perf_counter()
+        await self._load()
+        return (time.perf_counter() - started) * 1000
 
     @staticmethod
     def available() -> bool:
@@ -63,7 +198,10 @@ class LocalSpeechToText:
                 self._model = await asyncio.get_running_loop().run_in_executor(
                     None,
                     lambda: WhisperModel(
-                        self.model_size, device="cpu", compute_type=self.compute_type
+                        self.model_size,
+                        device=self.device,
+                        compute_type=self.compute_type,
+                        download_root=self.download_root,
                     ),
                 )
         return self._model
@@ -95,6 +233,8 @@ class LocalSpeechToText:
                 beam_size=1,          # a spoken command does not need a search
                 vad_filter=True,      # drop the silence the capture left in
                 condition_on_previous_text=False,
+                initial_prompt=self.initial_prompt,
+                hotwords=self.hotwords,
             )
             return " ".join(segment.text.strip() for segment in segments).strip()
 
@@ -110,7 +250,51 @@ class LocalSpeechToText:
         return {
             "provider": "faster-whisper",
             "model": self.model_size,
+            "device": self.device,
+            "compute_type": self.compute_type,
             "language": self.language,
             "local": True,
             "loaded": self._model is not None,
         }
+
+
+def main() -> None:  # pragma: no cover - command line
+    """Download or benchmark a model explicitly, so startup never has to.
+
+        python -m jarvis.speech.local_stt --download base
+        python -m jarvis.speech.local_stt --bench base
+    """
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Local speech models")
+    parser.add_argument("--download", metavar="SIZE", choices=MODEL_SIZES)
+    parser.add_argument("--bench", metavar="SIZE", choices=MODEL_SIZES)
+    args = parser.parse_args()
+
+    if args.download:
+        from faster_whisper.utils import download_model
+
+        path = download_model(args.download, cache_dir=default_model_dir())
+        print(f"{args.download}: {path}")
+
+    if args.bench:
+        import numpy as np
+
+        stt = LocalSpeechToText(model_size=args.bench)
+        load_ms = asyncio.run(stt.warm())
+        if load_ms is None:
+            raise SystemExit(f"{args.bench} is not downloaded; run --download {args.bench}")
+        # Three seconds of low noise: the cost of a command-length clip, not
+        # its accuracy (that needs real speech).
+        clip = (np.random.default_rng(0).standard_normal(48000) * 0.01).astype(np.float32)
+        runs = []
+        for _ in range(5):
+            started = time.perf_counter()
+            asyncio.run(stt.transcribe(clip))
+            runs.append((time.perf_counter() - started) * 1000)
+        runs.sort()
+        print(f"{args.bench}: load {load_ms:.0f} ms | 3 s clip median {runs[2]:.0f} ms, max {runs[-1]:.0f} ms")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    main()

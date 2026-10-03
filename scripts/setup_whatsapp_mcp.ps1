@@ -14,8 +14,10 @@
     as your WhatsApp Web session. Read the warning it prints before scanning.
 
 .NOTES
-    Nothing here is destructive. It clones into .\vendor\whatsapp-mcp, builds a
-    Go binary, and starts it in the foreground so you can see the QR code.
+    Nothing here is destructive. It clones into .\vendor\whatsapp-mcp, pins
+    the bridge's HTTP server to 127.0.0.1 (upstream binds every interface),
+    builds a Go binary with cgo, and starts it in the foreground so you can see
+    the QR code. Run it again later to start the bridge without re-scanning.
 #>
 
 [CmdletBinding()]
@@ -37,6 +39,17 @@ $missing = @()
 foreach ($cmd in @("git", "go")) {
     $found = Get-Command $cmd -ErrorAction SilentlyContinue
     if ($null -eq $found) { $missing += $cmd } else { Write-Ok "$cmd -> $($found.Source)" }
+}
+
+# go-sqlite3 is cgo: on Windows it needs a C compiler. Zig is the smallest one
+# that works as `CC`; an explicit $env:CC (e.g. MSYS2 gcc) wins over it.
+if (-not $env:CC) {
+    $zig = Get-Command zig -ErrorAction SilentlyContinue
+    if ($null -eq $zig) { $missing += "a C compiler (winget install zig.zig)" }
+    else {
+        $env:CC = "zig cc -target x86_64-windows-gnu"
+        Write-Ok "C compiler -> $($zig.Source)"
+    }
 }
 
 if ($missing.Count -gt 0) {
@@ -80,6 +93,56 @@ if ($null -eq $goModule) {
 $goDir = $goModule.Directory.FullName
 Write-Ok "Go module at $goDir"
 
+Write-Step "Applying the JARVIS patch"
+
+# Upstream (lharries/whatsapp-mcp @ 7d6a06d) pins a whatsmeow from 2025-03 that
+# WhatsApp now refuses ("Client outdated (405)"). The patch upgrades whatsmeow,
+# passes the context.Context its newer API requires, and binds to loopback.
+$patch = Join-Path $PSScriptRoot "patches\whatsapp-bridge.patch"
+git -C $bridgeDir apply --reverse --check $patch 2>$null
+if ($LASTEXITCODE -eq 0) {
+    Write-Ok "Already applied."
+} else {
+    git -C $bridgeDir apply $patch
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "The patch does not apply - upstream has moved. Nothing was built."
+        exit 1
+    }
+    Write-Ok "Applied $patch"
+}
+
+Write-Step "Binding the bridge to loopback"
+
+# Upstream listens on ":8080" - every interface - and /api/send has no
+# authentication, so anyone on the same Wi-Fi could send messages as you.
+# Pin it to 127.0.0.1, and refuse to start if the line cannot be found.
+$mainGo = Join-Path $goDir "main.go"
+$source = Get-Content $mainGo -Raw
+if ($source -match 'fmt\.Sprintf\("127\.0\.0\.1:%d", port\)') {
+    Write-Ok "Already loopback-only."
+} elseif ($source -match 'fmt\.Sprintf\(":%d", port\)') {
+    $source = $source -replace 'fmt\.Sprintf\(":%d", port\)', 'fmt.Sprintf("127.0.0.1:%d", port)'
+    [IO.File]::WriteAllText($mainGo, $source)
+    Write-Ok "Patched main.go to listen on 127.0.0.1 only."
+} else {
+    Write-Warn "Could not find the listen address in main.go. Refusing to start a bridge"
+    Write-Warn "with an unauthenticated send endpoint that may be reachable from the LAN."
+    exit 1
+}
+
+Write-Step "Building the bridge"
+
+$env:CGO_ENABLED = "1"
+$exe = Join-Path $goDir "whatsapp-bridge.exe"
+Push-Location $goDir
+try {
+    go build -o $exe .
+    if ($LASTEXITCODE -ne 0) { Write-Warn "Build failed."; exit 1 }
+} finally {
+    Pop-Location
+}
+Write-Ok "Built $exe"
+
 Write-Step "READ THIS BEFORE SCANNING"
 Write-Host ""
 Write-Warn "The QR code about to appear links this bridge to your WhatsApp account."
@@ -108,7 +171,7 @@ Write-Host ""
 
 Push-Location $goDir
 try {
-    go run .
+    & $exe
 } finally {
     Pop-Location
 }

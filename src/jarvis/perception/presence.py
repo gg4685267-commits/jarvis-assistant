@@ -1,8 +1,9 @@
 """Is the user actually here?
 
-Face recognition was deliberately not built (it needs a camera, a model
-download, and an enrolment the user must consent to). Presence is instead
-derived from signals the OS already provides: how long since the last keyboard
+Presence does not use the camera. Face recognition now exists, but only as
+the voice lock's fallback (perception/face.py: camera on for a few seconds
+when Gautam's voice is not recognised, enrolled with his consent). Presence
+is derived from signals the OS already provides: how long since the last keyboard
 or mouse input, and whether the session is locked.
 
 That is weaker than identity - it answers "is someone using this machine?", not

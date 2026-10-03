@@ -40,6 +40,44 @@ produces `app/dist` for the packaged path.
 |---|---|
 | `Ctrl+Shift+J` | Toggle whether the overlay accepts the mouse |
 | `Ctrl+Shift+H` | Hide/show without dropping the GL context or socket |
+| `Ctrl+Shift+K` | Hide/show the island |
+
+## The island
+
+A Dynamic-Island pill at the top centre of the primary display, under the
+camera. It grows to *Listening / Thinking / Working* with the intent and a
+level meter while a turn runs, shows *Done* with the outcome and measured time,
+and collapses when idle. Click it to pin a detail card with quick actions.
+
+```powershell
+npm --prefix src/jarvis/ui/app run island        # vite + island (dev)
+npm --prefix src/jarvis/ui/app run start:island  # built bundle
+```
+
+`main.py` now starts this backend itself (`JARVIS_HUD_SERVER=0` turns that
+off), and serves the built pages at `/hud/`. The island loads, in order: the
+Vite dev server, `http://127.0.0.1:8787/hud/island.html`, then `file://`. The
+served copy shares the backend's origin, so its socket needs no token; from
+`file://` it does, and the shell moves to the served copy once JARVIS answers.
+
+Quick-action chips send only an **id** over IPC. The text each id runs lives
+in `main.js` (`QUICK_ACTIONS`), so the page cannot ask for anything else.
+
+## Commands from outside: `POST /api/command`
+
+How AutoHotkey and the island hand JARVIS a request. It runs through
+`JARVIS._respond_to` - the same router and permission gate as voice - one
+turn at a time. Body: `{"text": "...", "label": "Ctrl+Alt+Y"}`.
+
+It requires an `X-Jarvis-Client` header. That is the CSRF defence: a web page
+can POST to loopback without CORS, but only a *simple* request; a custom header
+forces a preflight this server never answers. Foreign origins are refused as
+for the socket. Measured on this machine, route-only (no tool run): warm p50
+1.53 ms, p99 3.92 ms, cold first call 45 ms.
+
+`scripts/ahk/jarvis_hotkeys.ahk` (AutoHotkey v2) is the keyboard client:
+Ctrl+Alt+Space ask anything, Ctrl+Alt+S search the selection on YouTube,
+Ctrl+Alt+Y / W / R / T for YouTube, WhatsApp, read screen, task status.
 
 The overlay is click-through by default. `setIgnoreMouseEvents(true,
 { forward: true })` keeps mouse *movement* flowing to the renderer while

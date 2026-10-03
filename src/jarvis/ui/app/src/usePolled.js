@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 
-const BASE = 'http://127.0.0.1:8787';
+/**
+ * Relative when the page itself came over http - served by the backend at
+ * /hud/ (same origin), or by Vite, which proxies /api to it (vite.config.js).
+ * An absolute URL from either origin is a cross-origin read the backend sends
+ * no CORS headers for, so the browser blocks the response: the panels showed
+ * nothing. Only a file:// page still needs the absolute form.
+ */
+const BASE = window.location.protocol.startsWith('http') ? '' : 'http://127.0.0.1:8787';
 
 /**
  * Poll a REST endpoint on an interval.

@@ -44,6 +44,7 @@ from .files.operations import (
     SearchFilesTool,
 )
 from .registry import ToolRegistry
+from .system import system_tools
 from .terminal.powershell import RunPowerShellTool
 
 
@@ -93,6 +94,7 @@ def all_tools(
     use the same router and live world-state the rest of the system does.
     """
     tools = computer_tools() + file_tools() + terminal_tools() + document_tools()
+    tools += system_tools()
     tools.append(SummarizeTool(llm=llm, perception=perception))
     tools.append(AnswerTool(llm=llm))
     if include_browser:

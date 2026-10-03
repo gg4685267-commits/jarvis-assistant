@@ -25,6 +25,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from jarvis.perception.untrusted import Untrusted, fence
+
 logger = logging.getLogger("jarvis.context")
 
 
@@ -129,9 +131,16 @@ class Context:
             lines.append(f"Recent change: {self.screen_delta}")
 
         if self.relevant_memories:
+            # Stored memories can hold text that originated on screen or on a
+            # web page, so they cross the same boundary as live observations.
             lines.append("Relevant memories:")
-            lines.extend(
-                f"  - {m['content'][:180]}" for m in self.relevant_memories[:5]
+            lines.append(
+                fence(
+                    *(
+                        Untrusted(str(m["content"])[:180], "memory")
+                        for m in self.relevant_memories[:5]
+                    )
+                )
             )
 
         if self.recent_tasks:
@@ -142,10 +151,18 @@ class Context:
                 )
 
         if self.recent_events:
+            # Subjects include window titles, which a web page controls.
             lines.append("Recent activity:")
-            lines.extend(
-                f"  - {e.get('kind')}: {str(e.get('subject'))[:90]}"
-                for e in self.recent_events[:5]
+            lines.append(
+                fence(
+                    *(
+                        Untrusted(
+                            f"{e.get('kind')}: {str(e.get('subject'))[:90]}",
+                            "event",
+                        )
+                        for e in self.recent_events[:5]
+                    )
+                )
             )
 
         if self.conversation:

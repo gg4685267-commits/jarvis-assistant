@@ -1,6 +1,19 @@
 # JARVIS Configuration
 
-# LM Studio (Local LLM)
+# Ollama (local LLM, preferred). Measured on this machine: qwen3:4b-instruct
+# runs 100% on the RTX 3050 - 66 ms to first token warm, 55.7 tok/s, 3.7 s
+# from cold. qwen3:8b spills 30% to CPU (17.4 tok/s) and is not the default.
+# keep_alive "-1" pins the model while JARVIS runs; it is unloaded at shutdown.
+# Environment overrides: JARVIS_OLLAMA=0, JARVIS_OLLAMA_MODEL, ..._BASE_URL,
+# ..._KEEP_ALIVE (e.g. "30m").
+ollama:
+  enabled: true
+  base_url: http://localhost:11434/v1
+  model: qwen3:4b-instruct
+  keep_alive: "-1"
+
+# LM Studio (local LLM, fallback). NOTE: this block is not read - the code
+# reads LM_STUDIO_BASE_URL / LM_STUDIO_MODEL from the environment only.
 llm:
   base_url: http://localhost:1234/v1
   model: qwen/qwen3-4b-2507
