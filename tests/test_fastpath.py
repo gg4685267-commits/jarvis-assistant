@@ -25,6 +25,10 @@ PHRASINGS = [
     ("play arijit singh", Intent.PLAY),
     ("play tum hi ho on spotify", Intent.PLAY),
     ("put on some jazz", Intent.PLAY),
+    # ASK_AI, RUN_MACRO, WEB_SEARCH
+    ("ask claude what is rust", Intent.ASK_AI),
+    ("macro alpha", Intent.RUN_MACRO),
+    ("search google for weather in delhi", Intent.WEB_SEARCH),
     # SEND_MESSAGE
     ("message rahul that the build is green", Intent.SEND_MESSAGE),
     ("tell aman the deploy finished", Intent.SEND_MESSAGE),
@@ -423,3 +427,39 @@ def test_misheard_pe_as_p_does_not_leak_into_the_query():
     match = classifier.classify("Jarvis Spotify P Lofi music chala do")
     assert match.intent is Intent.PLAY
     assert match.slots == {"query": "lofi music", "app": "spotify"}
+
+
+# ---- 2026-10-06 audit regressions ------------------------------------------
+
+@pytest.mark.parametrize("text", [
+    "play some music on the youtube",
+    "open the youtube and play kesariya",
+    "search kesariya on the youtube",
+])
+def test_the_before_a_site_name_does_not_send_play_to_the_planner(text):
+    # "on the youtube" went to the planner on 2026-10-05, which played two playlists.
+    d = FastPathRouter().route(text)
+    assert d.tool_name == "play_music"
+    assert d.tool_args["site"] == "youtube"
+
+
+@pytest.mark.parametrize("text,query", [
+    ("search google for weather in delhi", "weather in delhi"),
+    ("google best laptops", "best laptops"),
+    ("search the web for python asyncio", "python asyncio"),
+    ("look up ipl score online", "ipl score"),
+    ("google pe weather search karo", "weather"),
+])
+def test_web_searches_go_to_the_web_not_the_disk(text, query):
+    d = FastPathRouter().route(text)
+    assert d.tool_name == "web_search"
+    assert d.tool_args == {"query": query}
+
+
+def test_file_search_still_searches_files():
+    assert FastPathRouter().route("find the budget spreadsheet").tool_name == "search_files"
+
+
+@pytest.mark.parametrize("text", ["close unused apps", "close all background apps", "close idle apps"])
+def test_unused_apps_is_not_an_app_name(text):
+    assert classifier.classify(text).intent is not Intent.CLOSE_APP

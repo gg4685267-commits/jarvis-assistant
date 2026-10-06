@@ -145,6 +145,10 @@ def _default_registrations() -> Dict[Intent, Tuple[str, ArgsBuilder]]:
             "run_macro",
             lambda slots: {"name": slots["name"]} if slots.get("name") else {},
         ),
+        Intent.WEB_SEARCH: (
+            "web_search",
+            lambda slots: {"query": slots["query"]} if slots.get("query") else {},
+        ),
         Intent.SEARCH_FILES: (
             "search_files",
             lambda slots: {

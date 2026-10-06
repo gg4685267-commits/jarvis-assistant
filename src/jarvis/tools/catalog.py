@@ -100,12 +100,13 @@ def all_tools(
     from .music import PlayMusicTool
 
     from .ask_ai import AskAITool
+    from .web_search import WebSearchTool
     from .macros import RunMacroTool
     from .whatsapp_desktop import WhatsAppDesktopSendTool
 
     # Music never needs the automation browser: it opens his default browser.
     tools.append(PlayMusicTool())
-    tools += [AskAITool(), RunMacroTool(), WhatsAppDesktopSendTool()]
+    tools += [AskAITool(), RunMacroTool(), WhatsAppDesktopSendTool(), WebSearchTool()]
     if include_browser:
         # App skills ride on the same browser session.
         tools += browser_tools(browser_session) + app_tools(browser_session)

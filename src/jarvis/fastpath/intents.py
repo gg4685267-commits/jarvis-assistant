@@ -44,6 +44,7 @@ class Intent(str, Enum):
     PLAY = "play"
     ASK_AI = "ask_ai"
     RUN_MACRO = "run_macro"
+    WEB_SEARCH = "web_search"
     # ---- phone (§9) -------------------------------------------------------
     # §9's MESSAGE_CONTACT is SEND_MESSAGE above, and its OPEN_APPLICATION is
     # OPEN_APP. Neither is duplicated: a second member meaning the same thing
@@ -126,6 +127,12 @@ def normalize(text: str) -> str:
 _DOMAIN_RE = re.compile(
     r"^(?:https?://\S+|(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:/\S*)?)$"
 )
+
+
+def _site_name(raw: str) -> str:
+    """'the youtube' -> 'youtube'. The article broke the site lookup and sent
+    "play some music on the youtube" to the planner, which played two playlists."""
+    return re.sub(r"^(?:the|my) ", "", str(raw or "").strip())
 
 
 def looks_like_web_target(target: str) -> bool:
@@ -283,6 +290,19 @@ _PLAY_ON_RE = re.compile(
     r"^(?:play|put on) (?P<query>.+?) (?:on|in) (?P<app>[a-z0-9 ]+)$"
 )
 _PLAY_RE = re.compile(r"^(?:play|put on) (?P<query>.+)$")
+#: Searching the web, not the disk. "search google for X" used to be read as
+#: SEARCH_FILES and searched the laptop for files named "google for X".
+_WEB_ENGINES = r"(?:google|the web|web|the internet|internet|online|bing)"
+_WEB_SEARCH_PATTERNS = (
+    re.compile(rf"^(?:search|look up|lookup)(?: on| in)? {_WEB_ENGINES}(?: for| about)? (?P<query>.+)$"),
+    re.compile(rf"^(?:search|look up|lookup)(?: for)? (?P<query>.+?) (?:on|in) {_WEB_ENGINES}$"),
+    re.compile(r"^(?:search|look up|lookup) (?P<query>.+?) online$"),
+    # Hinglish before the bare form, or "google pe X search karo" searches "pe X search karo".
+    re.compile(r"^google (?:pe|par|pr|p|on|me|mein) (?P<query>.+?)(?: (?:search|dhundo|dhoondo|khojo)(?: karo| kar do| kijiye| kro)?)?$"),
+    re.compile(r"^google (?P<query>.+)$"),
+)
+#: "close unused apps" is a request about idle apps, not an app named "unused apps".
+_NOT_AN_APP = re.compile(r"\b(?:unused|idle|background|extra|useless|all the apps|all apps|other apps)\b")
 #: "open youtube and play X" - failed every time on 2026-10-04 (it went to the
 #: planner, which drove the automation browser into a broken page selector).
 _OPEN_AND_PLAY_RE = re.compile(
@@ -323,7 +343,7 @@ _PLAY_SITE_FIRST_RE = re.compile(r"^(?P<app>[a-z0-9]+) (?:(?:pe|par|pr|p|on|me|m
 #: The site must be in `media.MEDIA_SITES`; anything else is left alone.
 _SITE_SEARCH_PATTERNS: Tuple[Pattern, ...] = (
     re.compile(r"^(?:open|go to|launch) (?P<app>[a-z0-9]+) and search(?: for)? (?P<query>.+)$"),
-    re.compile(r"^search(?: for)? (?P<query>.+?) (?:on|in) (?P<app>[a-z0-9]+)$"),
+    re.compile(r"^search(?: for)? (?P<query>.+?) (?:on|in) (?:the )?(?P<app>[a-z0-9]+)$"),
     re.compile(r"^search (?P<app>[a-z0-9]+) for (?P<query>.+)$"),
     # What `hinglish.to_english` makes of "youtube par X dhundo": the postposition
     # is dropped and the verb moved first, giving "find youtube X".
@@ -388,6 +408,7 @@ class IntentClassifier:
             or self._match_macro(normalized)
             or self._match_ask_ai(normalized)
             or self._match_phone(normalized, raw)
+            or self._match_web_search(normalized)
             or self._match_play(normalized)
             or self._match_site_search(normalized)
             or self._match_send_message(normalized)
@@ -472,14 +493,14 @@ class IntentClassifier:
         if mode:
             return Intent.PLAY, 0.9, {"query": f"{mode.group('what')} mode", "app": ""}
         found = _OPEN_AND_PLAY_RE.match(text)
-        if found and known_site(found.group("app").strip()):
+        if found and known_site(_site_name(found.group("app"))):
             query = found.group("query").strip()
             if query and _slot_is_reasonable(query):
-                return Intent.PLAY, 0.9, {"query": query, "app": found.group("app").strip()}
+                return Intent.PLAY, 0.9, {"query": query, "app": _site_name(found.group("app"))}
         found = _PLAY_ON_RE.match(text)
         if found:
             query = found.group("query").strip()
-            app = found.group("app").strip()
+            app = _site_name(found.group("app"))
             if app in _NOT_A_SITE:
                 if query and _slot_is_reasonable(query):
                     return Intent.PLAY, 0.85, {"query": query, "app": ""}
@@ -502,6 +523,16 @@ class IntentClassifier:
         return None
 
     @staticmethod
+    def _match_web_search(text: str) -> Optional[Tuple[Intent, float, Dict[str, str]]]:
+        for pattern in _WEB_SEARCH_PATTERNS:
+            found = pattern.match(text)
+            if found:
+                query = found.group("query").strip()
+                if query and _slot_is_reasonable(query):
+                    return Intent.WEB_SEARCH, 0.9, {"query": query}
+        return None
+
+    @staticmethod
     def _match_site_search(text: str) -> Optional[Tuple[Intent, float, Dict[str, str]]]:
         """Match "search X on <media site>" in its common shapes, as PLAY."""
         for pattern in _SITE_SEARCH_PATTERNS:
@@ -509,7 +540,7 @@ class IntentClassifier:
             if not found:
                 continue
             query = found.group("query").strip()
-            app = found.group("app").strip()
+            app = _site_name(found.group("app"))
             if known_site(app) and _slot_is_reasonable(query):
                 return Intent.PLAY, 0.9, {"query": query, "app": app, "mode": "search"}
         return None
@@ -574,7 +605,7 @@ class IntentClassifier:
         if not found:
             return None
         app = found.group("app").strip()
-        if not app or not _slot_is_reasonable(app):
+        if not app or not _slot_is_reasonable(app) or _NOT_AN_APP.search(app):
             return None
         confidence = 0.9 if _known_app(app) else 0.8
         return Intent.CLOSE_APP, confidence, {"app": app}
