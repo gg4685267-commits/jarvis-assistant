@@ -145,7 +145,11 @@ def abstract(task) -> Optional[Workflow]:
     """
     if task.status.value != "succeeded" or not task.steps:
         return None
-    if not all(step.ok for step in task.steps):
+    # `ok` only means the tool did not raise. On 2026-10-05 that let in a
+    # double play_music, a "close all tabs" that only listed windows, and a
+    # "send a WhatsApp text" that never sent - all "unverifiable", all saved.
+    # The docstring always promised verified steps; now the code agrees.
+    if not all(step.ok and step.verified for step in task.steps):
         return None
 
     workflow = Workflow(

@@ -23,7 +23,7 @@ from jarvis.workflows import (
 )
 
 
-def _task(request="open notepad and type hello", pairs=None):
+def _task(request="open notepad and type hello", pairs=None, verified=True):
     task = Task(request=request)
     task.intent = request
     pairs = pairs or [
@@ -34,6 +34,7 @@ def _task(request="open notepad and type hello", pairs=None):
         step = Step(intent=f"step {index}", tool=tool, args=args, index=index)
         step.status = StepStatus.SUCCEEDED
         step.result = ToolResult.success(tool)
+        step.verification = "confirmed: checked" if verified else "unverifiable: no independent check"
         task.steps.append(step)
     task.succeed()
     return task
@@ -462,3 +463,15 @@ async def test_replay_labels_the_task_as_a_replay(store):
 
     assert "replay workflow" in engine.ran[0].request
     assert engine.ran[0].intent == workflow.request
+
+
+def test_unverified_success_is_not_learned():
+    # 2026-10-05: "play some music" ran play_music twice, both "unverifiable",
+    # and was saved as a workflow to replay. A guess is not a procedure.
+    assert abstract(_task(verified=False)) is None
+
+
+def test_one_unverified_step_spoils_the_run():
+    task = _task()
+    task.steps[1].verification = "unverifiable: no independent check"
+    assert abstract(task) is None

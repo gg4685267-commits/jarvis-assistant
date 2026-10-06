@@ -616,6 +616,7 @@ def _succeeded_task(request="open notepad and type hello"):
         step = Step(intent=f"step {index}", tool=tool, args=args, index=index)
         step.status = StepStatus.SUCCEEDED
         step.result = ToolResult.success(tool)
+        step.verification = "confirmed: checked"
         task.steps.append(step)
     task.succeed()
     return task
@@ -658,11 +659,27 @@ def test_repeated_workflow_reinforces_instead_of_duplicating(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_successful_execution_is_learned(tmp_path):
+async def test_successful_execution_is_learned(tmp_path, monkeypatch):
+    from jarvis.verification.verifier import Verification, VerificationOutcome, Verifier
+
+    monkeypatch.setattr(
+        Verifier, "_verify_echo",
+        lambda self, args, result: Verification(VerificationOutcome.CONFIRMED, "echoed"),
+        raising=False,
+    )
     engine = build_engine(tmp_path, steps=[{"tool": "echo", "args": {"text": "learn"}}])
     await engine.execute("learn this")
 
     assert engine.workflows.all(), "a verified success should be learned"
+
+
+@pytest.mark.asyncio
+async def test_unverified_execution_is_not_learned(tmp_path):
+    # echo has no independent check, so its success is a claim, not evidence.
+    engine = build_engine(tmp_path, steps=[{"tool": "echo", "args": {"text": "learn"}}])
+    await engine.execute("learn this")
+
+    assert engine.workflows.all() == []
 
 
 # ---- 11. what was I doing / continue my work -------------------------------
