@@ -28,5 +28,6 @@ if (-not $calibrated) {
 }
 
 Write-Host "`n=== Step 4/4: starting JARVIS (first run asks 9 setup questions; A keeps all) ===`n" -ForegroundColor Cyan
-python -m jarvis.main
+# Supervised: restarted after a crash, not after a clean exit (logs/supervisor.log).
+python -m jarvis.supervise
 Write-Host "`nJARVIS exited with code $LASTEXITCODE" -ForegroundColor Yellow

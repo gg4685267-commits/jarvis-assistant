@@ -26,5 +26,6 @@ $islandUp = Get-CimInstance Win32_Process -Filter "Name='electron.exe'" |
 if (-not $islandUp) {
     Start-Process npm.cmd -ArgumentList "--prefix", "src/jarvis/ui/app", "run", "start:island" -WindowStyle Hidden
 }
-python -m jarvis.main
+# Supervised: restarted after a crash, not after a clean exit (logs/supervisor.log).
+python -m jarvis.supervise
 Write-Host "`nJARVIS exited with code $LASTEXITCODE" -ForegroundColor Yellow

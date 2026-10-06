@@ -6,6 +6,7 @@ import logging
 import os
 import socket
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from .audio.capture import AudioCapture
@@ -1261,8 +1262,37 @@ async def main() -> None:
     await JARVIS().run()
 
 
-if __name__ == "__main__":
+def _run_logged() -> int:
+    """Run JARVIS so that a death always leaves a reason behind.
+
+    On 2026-10-05 it stopped with nothing in jarvis.log: an exception from
+    asyncio.run only reached the console window. Python errors now go to the
+    log with a traceback, native crashes (audio/ONNX drivers) are dumped by
+    faulthandler to logs/crash.log, and the exit code tells
+    `jarvis.supervise` whether to start it again.
+    """
+    import faulthandler
+
+    crash_log = None
+    try:
+        log_dir = Path(__file__).resolve().parents[2] / "logs"
+        log_dir.mkdir(exist_ok=True)
+        crash_log = open(log_dir / "crash.log", "a", encoding="utf-8")
+        crash_log.write(f"\n--- JARVIS started {datetime.now().isoformat(timespec='seconds')} ---\n")
+        crash_log.flush()
+        faulthandler.enable(file=crash_log, all_threads=True)
+    except OSError:
+        pass
     try:
         asyncio.run(main())
+        logging.getLogger("jarvis").info("JARVIS exited normally")
+        return 0
     except KeyboardInterrupt:
-        pass
+        return 0
+    except BaseException:
+        logging.getLogger("jarvis").critical("JARVIS crashed", exc_info=True)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(_run_logged())
