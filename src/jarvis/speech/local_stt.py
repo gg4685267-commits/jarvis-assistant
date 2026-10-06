@@ -206,12 +206,15 @@ class LocalSpeechToText:
                 )
         return self._model
 
-    async def transcribe(self, audio: Any) -> Optional[str]:
+    async def transcribe(self, audio: Any, language: Optional[str] = None) -> Optional[str]:
         """Transcribe a numpy float32 mono buffer, or a path to an audio file.
 
         Returns None rather than an empty string when nothing was said, so the
         caller can distinguish silence from a failed transcription.
+        `language` overrides this instance's for one call ("auto" detects) -
+        the song recogniser uses it to share this model for Hindi lyrics.
         """
+        chosen = self.language if language is None else language
         if audio is None or (hasattr(audio, "__len__") and len(audio) == 0):
             return None
 
@@ -229,7 +232,7 @@ class LocalSpeechToText:
 
             segments, _ = model.transcribe(
                 samples,
-                language=None if self.language in ("", "auto") else self.language,
+                language=None if chosen in ("", "auto") else chosen,
                 beam_size=1,          # a spoken command does not need a search
                 vad_filter=True,      # drop the silence the capture left in
                 condition_on_previous_text=False,
@@ -245,6 +248,74 @@ class LocalSpeechToText:
             return None
 
         return text or None
+
+    async def ensure_loaded(self) -> None:
+        """Load the model if it is not loaded yet (the song recogniser's first use)."""
+        await self._load()
+
+    def detect_language_sync(self, audio: Any) -> list:
+        """[(language, probability)], most likely first. Needs the model loaded.
+
+        Measured 2026-10-04 on Gautam singing in Hindi: Whisper said Urdu 0.70,
+        Hindi 0.15 - spoken Hindi and Urdu are one language to the ear, so
+        callers map one onto the other.
+        """
+        model = self._model
+        if model is None:
+            return []
+        import numpy as np
+
+        samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+        _, _, all_probs = model.detect_language(samples)
+        return sorted(((str(lang), float(p)) for lang, p in all_probs), key=lambda lp: -lp[1])
+
+    def decode_sync(self, audio: Any, language: str, beam_size: int = 5) -> tuple:
+        """(text, mean log-probability) for one language - the careful decode
+        for sung lyrics: beam search, no VAD (singing has no pauses to trim),
+        no conditioning on earlier text. Needs the model loaded."""
+        model = self._model
+        if model is None:
+            return "", float("-inf")
+        import numpy as np
+
+        samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+        segments, _ = model.transcribe(
+            samples, language=language, beam_size=beam_size, vad_filter=False,
+            condition_on_previous_text=False, temperature=0.0,
+        )
+        segments = list(segments)
+        text = " ".join(s.text.strip() for s in segments).strip()
+        logprob = float(np.mean([s.avg_logprob for s in segments])) if segments else float("-inf")
+        return text, logprob
+
+    def words_sync(self, audio: Any) -> list:
+        """Word timestamps [(word, start_s, end_s)], synchronously.
+
+        For the voice lock's worker thread (wake-word DTW). Only once the
+        model is loaded - the wake pass loads it; loading here would put a
+        multi-second stall inside a lock check - so before then: [].
+        """
+        model = self._model
+        if model is None or audio is None or (hasattr(audio, "__len__") and len(audio) == 0):
+            return []
+        import numpy as np
+
+        samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+        segments, _ = model.transcribe(
+            samples,
+            language=None if self.language in ("", "auto") else self.language,
+            beam_size=1,
+            vad_filter=False,
+            word_timestamps=True,
+            condition_on_previous_text=False,
+            initial_prompt=self.initial_prompt,
+            hotwords=self.hotwords,
+        )
+        return [
+            (word.word.strip(), float(word.start), float(word.end))
+            for segment in segments
+            for word in (getattr(segment, "words", None) or [])
+        ]
 
     def describe(self) -> dict:
         return {

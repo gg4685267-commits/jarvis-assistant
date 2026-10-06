@@ -60,6 +60,9 @@ class VoiceIntent(str, Enum):
     CONTINUE_TASK = "continue_task"
     REPEAT = "repeat"
     CANCEL = "cancel"
+    IDENTIFY_SONG = "identify_song"
+    SONG_LISTEN_ON = "song_listen_on"
+    SONG_LISTEN_OFF = "song_listen_off"
     NONE = "none"
 
 
@@ -100,6 +103,10 @@ class VoiceRoute:
 #: the order *is* the disambiguation. "cancel that" means abandon this turn,
 #: so it sits above the looser STOP_TASK line, which also matches "cancel".
 CONTROL_PATTERNS: Tuple[Tuple[VoiceIntent, re.Pattern], ...] = (
+    # Songs first: "stop listening for songs" must not become STOP_TASK.
+    (VoiceIntent.SONG_LISTEN_OFF, re.compile(r"\b(stop|disable|turn off|quit) (listening for|detecting|recogni[sz]ing) (songs?|singing|music)\b|\bstop song (detection|listening|recognition)\b")),
+    (VoiceIntent.SONG_LISTEN_ON, re.compile(r"\b(start|enable|turn on|resume) (listening for|detecting|recogni[sz]ing) (songs?|singing|music)\b")),
+    (VoiceIntent.IDENTIFY_SONG, re.compile(r"\b(what|which)( song| track| gaana)( is)? (this|that|playing)\b|\bwhat'?s this song\b|\b(find|identify|name|recogni[sz]e|shazam) (this|that|the) (song|track|tune)\b|\bye (kaun ?sa|konsa) (gaana|song) hai\b")),
     (VoiceIntent.TIME, re.compile(r"\b(what'?s? the time|what time is it|time is it|tell me the time)\b")),
     (VoiceIntent.DATE, re.compile(r"\b(what'?s? (the )?date|what day is it|today'?s date)\b")),
     (VoiceIntent.PAUSE_PERCEPTION, re.compile(r"\b(pause|stop|disable|turn off) (the )?(perception|screen watching|watching|monitoring)\b")),

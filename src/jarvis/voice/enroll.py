@@ -1,11 +1,17 @@
-"""Record Gautam's voiceprint: `python -m jarvis.voice.enroll`.
+"""Record Gautam's voice for the lock: `python -m jarvis.voice.enroll`.
 
-Five phrases, read aloud, each recorded until he stops talking. Then one more
-as a test, scored against the new voiceprint so he hears straight away
-whether the lock knows him. `--forget` deletes the voiceprint (lock off).
+Since 2026-10-04 this is the voice part of the calibration suite - voice lock
+v2, which also knows him with a cold (voice/calibrate.py):
 
-Phrases are varied on purpose: a voiceprint built from one sentence repeated
-learns that sentence, not the voice.
+    python -m jarvis.voice.enroll                    record + build the v2 lock
+    python -m jarvis.voice.enroll --state congested  add one acted state, rebuild
+    python -m jarvis.voice.enroll --rebuild          rebuild from the saved recordings
+    python -m jarvis.voice.enroll --forget           delete the profile (asks about recordings)
+    python -m jarvis.voice.enroll --v1               the original 5-phrase single voiceprint
+
+The v1 flow below is unchanged and still produces a v1 profile that the v1
+lock (voice/speaker.py) reads. Phrases are varied on purpose: a voiceprint
+built from one sentence repeated learns that sentence, not the voice.
 """
 
 from __future__ import annotations
@@ -34,7 +40,7 @@ async def record(capture) -> object:
     return audio if audio is not None and len(audio) else None
 
 
-async def main(argv=None) -> int:
+async def v1_main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Enroll your voice for JARVIS's voice lock.")
     parser.add_argument("--forget", action="store_true", help="delete the voiceprint (lock off)")
     args = parser.parse_args(argv)
@@ -87,5 +93,42 @@ async def main(argv=None) -> int:
     return 0
 
 
+def forget_all(ask=input) -> int:
+    """Delete the v1 and v2 profiles and models; recordings only on a yes."""
+    from . import calibrate, stack
+
+    SpeakerVerifier(STORE).forget()
+    for path in (stack.models_dir() / "lock_v2.bin",):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    print("Voice profile deleted. The voice lock is off.")
+    if ask("Also delete your enrollment recordings on D:? [y/N] ").strip().lower().startswith("y"):
+        print(f"Deleted {calibrate.forget_recordings()} recordings.")
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Enroll your voice for JARVIS's voice lock.")
+    parser.add_argument("--forget", action="store_true", help="delete the voice profile (lock off)")
+    parser.add_argument("--v1", action="store_true", help="the original single-voiceprint enrollment")
+    parser.add_argument("--rebuild", action="store_true", help="rebuild v2 from the saved recordings")
+    parser.add_argument("--state", choices=("fatigued", "congested", "strained"),
+                        help="record one acted vocal state and rebuild")
+    args = parser.parse_args(argv)
+    if args.forget:
+        return forget_all()
+    if args.v1:
+        return asyncio.run(v1_main([]))
+    from . import calibrate
+
+    if args.rebuild:
+        return calibrate.main(["--rebuild"])
+    if args.state:
+        return calibrate.main(["--state", args.state])
+    return calibrate.main(["--only", "voice,singing,build"])
+
+
 if __name__ == "__main__":
-    sys.exit(asyncio.run(main()))
+    sys.exit(main())

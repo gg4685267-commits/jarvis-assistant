@@ -42,6 +42,8 @@ class Intent(str, Enum):
     CONTINUE_TASK = "continue_task"
     SEND_MESSAGE = "send_message"
     PLAY = "play"
+    ASK_AI = "ask_ai"
+    RUN_MACRO = "run_macro"
     # ---- phone (§9) -------------------------------------------------------
     # §9's MESSAGE_CONTACT is SEND_MESSAGE above, and its OPEN_APPLICATION is
     # OPEN_APP. Neither is duplicated: a second member meaning the same thing
@@ -281,6 +283,34 @@ _PLAY_ON_RE = re.compile(
     r"^(?:play|put on) (?P<query>.+?) (?:on|in) (?P<app>[a-z0-9 ]+)$"
 )
 _PLAY_RE = re.compile(r"^(?:play|put on) (?P<query>.+)$")
+#: "open youtube and play X" - failed every time on 2026-10-04 (it went to the
+#: planner, which drove the automation browser into a broken page selector).
+_OPEN_AND_PLAY_RE = re.compile(
+    r"^(?:open|launch|go to|start) (?P<app>[a-z0-9 ]+?) and (?:play|put on|chalao|bajao) (?P<query>.+)$")
+#: "work mode", "party mode": a music mode.
+_MUSIC_MODE_RE = re.compile(
+    r"^(?:start |turn on |switch to |activate )?(?P<what>work|focus|study|coding|workout|gym|party|"
+    r"relax|chill|sleep|romantic|sad|bhakti|drive|music) mode$")
+#: "ask claude X", "ask chatgpt to X", "open claude and ask X", "claude se pucho X".
+_ASK_AI_RE = re.compile(
+    r"^(?:(?:open|go to) (?P<s1>claude|chatgpt|chat gpt|gpt|gemini|perplexity) and )?ask "
+    r"(?P<service>claude|chatgpt|chat gpt|gpt|gemini|perplexity|ai)(?: to| about|,)? (?P<question>.+)$")
+#: "macro alpha", "run macro alpha", "execute macro alpha", "alpha macro".
+_MACRO_RE = re.compile(r"^(?:(?:run|execute|start|do) )?(?:the )?macro (?P<name>[a-z0-9 ]+)$|^(?P<name2>[a-z0-9]+) macro$")
+_MACROS: list = []
+
+
+def _macro_book():
+    if not _MACROS:
+        from ..tools.macros import MacroBook
+
+        _MACROS.append(MacroBook())
+    return _MACROS[0]
+
+
+#: Not sites - "play some music on them" is speech, not a request for a site called "them".
+_NOT_A_SITE = {"them", "it", "this", "that", "here", "there", "speaker", "speakers", "loop",
+               "repeat", "laptop", "pc", "computer", "full volume", "loud"}
 #: The postposition is optional: `hinglish.to_english` drops "par" as filler
 #: but keeps "pe". `known_site` is what makes the first word a site.
 #: "p" is speech recognition's spelling of a clipped "pe" ("Spotify P lofi").
@@ -355,6 +385,8 @@ class IntentClassifier:
             # message. They are tested *after* the keyword phrases so the
             # existing READ_SCREEN / TASK_STATUS / CONTINUE_TASK behaviour is
             # unchanged - "what's the status" stays a task question.
+            or self._match_macro(normalized)
+            or self._match_ask_ai(normalized)
             or self._match_phone(normalized, raw)
             or self._match_play(normalized)
             or self._match_site_search(normalized)
@@ -412,13 +444,46 @@ class IntentClassifier:
         return None
 
     @staticmethod
+    def _match_ask_ai(text: str) -> Optional[Tuple[Intent, float, Dict[str, str]]]:
+        """"ask claude what is X", "ask chatgpt to write Y", "open claude and ask Z"."""
+        found = _ASK_AI_RE.match(text)
+        if not found:
+            return None
+        question = found.group("question").strip()
+        if not question or not _slot_is_reasonable(question):
+            return None
+        return Intent.ASK_AI, 0.9, {"question": question, "service": found.group("service").strip()}
+
+    @staticmethod
+    def _match_macro(text: str) -> Optional[Tuple[Intent, float, Dict[str, str]]]:
+        """"macro alpha", "run macro alpha", or any phrase saved in config/macros.json."""
+        found = _MACRO_RE.match(text)
+        if found:
+            name = (found.group("name") or found.group("name2") or "").strip()
+            return Intent.RUN_MACRO, 0.95, {"name": name}
+        if text.strip() in _macro_book().phrases():
+            return Intent.RUN_MACRO, 0.95, {"name": text.strip()}
+        return None
+
+    @staticmethod
     def _match_play(text: str) -> Optional[Tuple[Intent, float, Dict[str, str]]]:
         """Match a request to play media, with or without a named site."""
+        mode = _MUSIC_MODE_RE.match(text)
+        if mode:
+            return Intent.PLAY, 0.9, {"query": f"{mode.group('what')} mode", "app": ""}
+        found = _OPEN_AND_PLAY_RE.match(text)
+        if found and known_site(found.group("app").strip()):
+            query = found.group("query").strip()
+            if query and _slot_is_reasonable(query):
+                return Intent.PLAY, 0.9, {"query": query, "app": found.group("app").strip()}
         found = _PLAY_ON_RE.match(text)
         if found:
             query = found.group("query").strip()
             app = found.group("app").strip()
-            if query and _slot_is_reasonable(query) and _slot_is_reasonable(app):
+            if app in _NOT_A_SITE:
+                if query and _slot_is_reasonable(query):
+                    return Intent.PLAY, 0.85, {"query": query, "app": ""}
+            elif query and _slot_is_reasonable(query) and _slot_is_reasonable(app):
                 return Intent.PLAY, 0.9, {"query": query, "app": app}
 
         found = _PLAY_RE.match(text)
@@ -446,7 +511,7 @@ class IntentClassifier:
             query = found.group("query").strip()
             app = found.group("app").strip()
             if known_site(app) and _slot_is_reasonable(query):
-                return Intent.PLAY, 0.9, {"query": query, "app": app}
+                return Intent.PLAY, 0.9, {"query": query, "app": app, "mode": "search"}
         return None
 
     @staticmethod

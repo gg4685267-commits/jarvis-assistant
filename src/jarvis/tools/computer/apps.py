@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -22,6 +23,13 @@ KNOWN_APPS: Dict[str, str] = {
     "paint": "mspaint.exe",
     "explorer": "explorer.exe",
     "file explorer": "explorer.exe",
+    # What people actually say (2026-10-04: "open file manager" failed).
+    "file manager": "explorer.exe",
+    "files": "explorer.exe",
+    "my files": "explorer.exe",
+    "my computer": "explorer.exe",
+    "this pc": "explorer.exe",
+    "windows explorer": "explorer.exe",
     "cmd": "cmd.exe",
     "command prompt": "cmd.exe",
     "powershell": "powershell.exe",
@@ -40,6 +48,30 @@ KNOWN_APPS: Dict[str, str] = {
     "spotify": "spotify.exe",
     "discord": "discord.exe",
 }
+
+
+_TABS = re.compile(r"\btabs?\b|\bbrowser(?:s| windows?)?\b")
+#: Default-browser ProgId (Windows' "UserChoice") -> its process.
+_BROWSER_EXES = {"msedgehtm": "msedge.exe", "chromehtml": "chrome.exe", "firefoxurl": "firefox.exe",
+                 "bravehtml": "brave.exe", "operastable": "opera.exe"}
+
+
+def default_browser_exe() -> str:
+    """The process of the user's default browser (Edge on Gautam's laptop)."""
+    try:
+        import winreg
+
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        )
+        prog_id = str(winreg.QueryValueEx(key, "ProgId")[0]).lower()
+    except Exception:
+        return "msedge.exe"
+    for prefix, exe in _BROWSER_EXES.items():
+        if prog_id.startswith(prefix):
+            return exe
+    return "msedge.exe"
 
 
 def resolve_app(name: str) -> Optional[str]:
@@ -309,6 +341,10 @@ class CloseApplicationTool(Tool):
 
         name = str(args["name"]).strip().lower()
         force = bool(args.get("force", False))
+        # "close all the tabs (rather than the terminal)" means his browser -
+        # it used to look for a program literally called "all the tabs".
+        if _TABS.search(name):
+            name = default_browser_exe()[:-4]
         # "vs code" is Code.exe: the spoken name and the process name differ,
         # and KNOWN_APPS already knows the mapping.
         known = KNOWN_APPS.get(name, name)

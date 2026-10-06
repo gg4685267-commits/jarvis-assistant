@@ -256,6 +256,12 @@ class JARVIS:
                 self._workers.append(
                     asyncio.create_task(asyncio.to_thread(face.warm), name="face-lock-warm")
                 )
+            focus = self.voice_loop.focus
+            if focus is not None and hasattr(focus, "warm"):
+                # Owner focus's model, now - not on the first command (~3 s).
+                self._workers.append(
+                    asyncio.create_task(asyncio.to_thread(focus.warm), name="focus-warm")
+                )
         if self.automation is not None and self.automation.rules:
             self._workers.append(
                 asyncio.create_task(self.automation.run(), name="automation")
@@ -601,6 +607,12 @@ class JARVIS:
         router.register_control(VoiceIntent.TASK_STATUS, self._voice_task_status)
         router.register_control(VoiceIntent.STOP_TASK, self._voice_stop_task)
         router.register_control(VoiceIntent.CONTINUE_TASK, self._voice_continue_task)
+        router.register_control(VoiceIntent.IDENTIFY_SONG, self._voice_identify_song)
+        router.register_control(VoiceIntent.SONG_LISTEN_ON, self._voice_song_listen_on)
+        router.register_control(VoiceIntent.SONG_LISTEN_OFF, self._voice_song_listen_off)
+
+        speaker = self._build_voice_lock()
+        self._song_listener = self._build_song_listener(speaker)
 
         loop = VoiceLoop(
             mic=mic,
@@ -620,9 +632,11 @@ class JARVIS:
             # One tracker for engine and voice, so voice spans (tts,
             # wake_to_transcript, voice_turn) reach /api/latency and the HUD.
             latency=self.actions.latency if self.actions else None,
-            speaker=self._build_voice_lock(),
+            speaker=speaker,
             face=self._build_face_lock(),
             telemetry=self.actions.telemetry if self.actions else None,
+            focus=self._build_voice_focus(speaker),
+            on_ambient=self._song_listener.on_ambient if self._song_listener else None,
         )
         self._wake_transcriber = local
         blocked = loop.blocked_reason()
@@ -631,16 +645,29 @@ class JARVIS:
         return loop
 
     def _build_voice_lock(self):
-        """Gautam's voice lock (voice/speaker.py), or None when unavailable.
+        """Gautam's voice lock, or None when unavailable.
 
-        Not enrolled yet means no lock - and it is said, not hidden: run
-        `python -m jarvis.voice.enroll` to record the voiceprint.
+        A v2 profile (voice/lock.py - knows him with a cold, two networks,
+        structural check) wins; otherwise the v1 lock (voice/speaker.py) runs
+        exactly as before. Not enrolled yet means no lock - and it is said,
+        not hidden: run `python -m jarvis.voice.calibrate`.
         """
+        from .voice.lock import read_version
         from .voice.speaker import SpeakerVerifier
 
-        if os.environ.get("JARVIS_VOICE_LOCK", "1") == "0" or not SpeakerVerifier.available():
+        if os.environ.get("JARVIS_VOICE_LOCK", "1") == "0":
             return None
-        verifier = SpeakerVerifier(PROJECT_ROOT / "data" / "voiceprint.json")
+        store = PROJECT_ROOT / "data" / "voiceprint.json"
+        if read_version(store) == 2:
+            lock = self._voice_lock_v2()
+            if lock.problem:
+                self.logger.error(f"Voice lock v2 is CLOSED: {lock.problem} (face fallback still works)")
+            else:
+                self.logger.info(f"Voice lock v2 on (fast threshold {lock.threshold:.3f})")
+            return lock
+        if not SpeakerVerifier.available():
+            return None
+        verifier = SpeakerVerifier(store)
         if verifier.enrolled:
             self.logger.info(f"Voice lock on (threshold {verifier.threshold})")
         else:
@@ -649,6 +676,154 @@ class JARVIS:
                 "`python -m jarvis.voice.enroll`."
             )
         return verifier
+
+    def _voice_lock_v2(self):
+        """Lock v2 from its profile. If it cannot even be built (a package or
+        the D: drive gone) it comes back as a ClosedLock: enrolled and always
+        refusing - never silently no lock at all."""
+        from .voice.lock import ClosedLock
+
+        try:
+            from .voice import stack
+            from .voice.embedders import EcapaEmbedder, WeSpeakerEmbedder
+            from .voice.lock import VoiceLockV2
+            from .voice.vault import Vault
+
+            stack.ensure_pylib()
+
+            def aligner(audio):
+                model = getattr(self, "_wake_transcriber", None)
+                return model.words_sync(audio) if hasattr(model, "words_sync") else []
+
+            return VoiceLockV2(
+                PROJECT_ROOT / "data" / "voiceprint.json",
+                vault=Vault(stack.vault_key(), create=False),
+                models_path=stack.models_dir() / "lock_v2.bin",
+                ecapa=EcapaEmbedder(PROJECT_ROOT / "data" / "models" / "spkrec-ecapa",
+                                    onnx_path=stack.ecapa_onnx()),
+                wespeaker=WeSpeakerEmbedder(stack.wespeaker_model()),
+                word_aligner=aligner,
+            )
+        except Exception as e:
+            return ClosedLock(f"voice lock v2 could not be built: {e}")
+
+    def _build_voice_focus(self, speaker):
+        """Owner focus (voice/focus.py): mute other voices in his commands.
+
+        Runs whenever a v2 profile exists - also in test mode with the locks
+        off, where it only cleans transcripts. JARVIS_VOICE_FOCUS=0 turns it off.
+        """
+        from .voice.lock import read_version
+
+        if os.environ.get("JARVIS_VOICE_FOCUS", "1") == "0":
+            return None
+        if not hasattr(speaker, "make_focus"):
+            if read_version(PROJECT_ROOT / "data" / "voiceprint.json") != 2:
+                return None
+            speaker = self._voice_lock_v2()
+        try:
+            focus = speaker.make_focus()
+        except Exception as e:
+            self.logger.warning(f"owner focus unavailable: {e}")
+            return None
+        if focus is not None:
+            self.logger.info("Owner focus on: other voices are muted in your commands")
+        return focus
+
+    def _voice_calibration(self) -> dict:
+        """data/voice_calibration.json, if present and its signature checks out."""
+        cached = getattr(self, "_voice_calibration_cache", None)
+        if cached is not None:
+            return cached
+        data: dict = {}
+        path = PROJECT_ROOT / "data" / "voice_calibration.json"
+        if path.is_file():
+            try:
+                from .voice import calibration_file, stack
+                from .voice.vault import Vault
+
+                data = calibration_file.load(path, Vault(stack.vault_key(), create=False))
+            except Exception as e:
+                self.logger.warning(f"voice calibration not read: {e}")
+        self._voice_calibration_cache = data
+        return data
+
+    def _build_song_listener(self, speaker):
+        """Always listening for his singing; plays the song (music/listener.py).
+
+        JARVIS_SONG_LISTEN=0 turns it off. With the voice lock on, only his
+        singing counts; with it off (test mode), anyone's does.
+        """
+        if os.environ.get("JARVIS_SONG_LISTEN", "1") == "0":
+            return None
+        try:
+            from .music.listener import SongListener, SystemAudioMeter
+            from .music.play import YouTubePlayer
+            from .music.recognize import build_recognizer, demucs_vocals, lyrics_transcriber
+            from .music.singing import SingingDetector
+            from .voice import stack
+            from .voice.frontend import denoise_offline
+
+            stack.ensure_pylib()
+            calibration = self._voice_calibration()
+            detector = SingingDetector(threshold=float(calibration.get("singing_threshold", 0.5)))
+            recognizer = build_recognizer(lyrics_transcriber(self.stt), separator=demucs_vocals,
+                                          cleaner=denoise_offline)
+            owner_check = None
+            if speaker is not None and hasattr(speaker, "verify_singing"):
+                def owner_check(clip):
+                    return asyncio.to_thread(speaker.verify_singing, clip)
+            listener = SongListener(
+                detector, recognizer, YouTubePlayer(),
+                meter=SystemAudioMeter(),
+                owner_check=owner_check,
+                announce=self._announce_text,
+                pop=self._pop_song,
+                audit_path=PROJECT_ROOT / "logs" / "audit.log",
+                # Auto-play opens the browser itself, outside the tool path the
+                # emergency stop guards - so it asks the stop directly.
+                blocked=lambda: bool(self.actions and self.actions.estop.engaged),
+            )
+        except Exception as e:
+            self.logger.warning(f"song listener unavailable: {e}")
+            return None
+        self.logger.info(f"Song listener on ({', '.join(recognizer.names) or 'no recognisers'}): "
+                         "sing and I'll play it")
+        return listener
+
+    async def _announce_text(self, text: str) -> None:
+        from types import SimpleNamespace
+
+        await self._announce(SimpleNamespace(text=text))
+
+    def _pop_song(self, detail: str, idle: bool = False) -> None:
+        telemetry = self.actions.telemetry if self.actions else None
+        if telemetry is None:
+            return
+        try:
+            from .ui.hub import Phase
+
+            telemetry.publish(Phase.IDLE if idle else Phase.PERCEIVE, intent="song", detail=detail)
+        except Exception as e:
+            self.logger.debug(f"song pop failed: {e}")
+
+    async def _voice_identify_song(self, _route) -> str:
+        listener = getattr(self, "_song_listener", None)
+        if listener is None:
+            return "Song recognition isn't set up."
+        from .music.listener import record_seconds
+
+        self._pop_song("Listening for the song - 10 seconds")
+        audio = await asyncio.to_thread(record_seconds, 10.0)
+        return await listener.identify_now(audio)
+
+    def _voice_song_listen_on(self, _route) -> str:
+        listener = getattr(self, "_song_listener", None)
+        return listener.set_enabled(True) if listener else "Song recognition isn't set up."
+
+    def _voice_song_listen_off(self, _route) -> str:
+        listener = getattr(self, "_song_listener", None)
+        return listener.set_enabled(False) if listener else "Song recognition isn't set up."
 
     def _build_face_lock(self):
         """The face fallback for the voice lock (perception/face.py), or None.
@@ -672,17 +847,23 @@ class JARVIS:
 
     def _start_clap_listener(self) -> None:
         """Two claps arm the voice loop for one command (voice/clap.py)."""
+        from .voice import calibration_file
         from .voice.clap import ClapListener
 
+        calibration = self._voice_calibration()
+        mode = calibration.get("trigger_mode") or self.preference("voice", "trigger_mode", None)
         if (
             os.environ.get("JARVIS_CLAP", "1") == "0"
             or self.voice_loop is None
             or not ClapListener.available()
+            or not calibration_file.clap_enabled(mode)
         ):
             return
         loop = asyncio.get_running_loop()
         voice = self.voice_loop
-        self._clap = ClapListener(lambda: loop.call_soon_threadsafe(voice.arm))
+        # Clap loudness and gap fitted to his own claps (calibration step 3).
+        config = calibration_file.clap_config(calibration)
+        self._clap = ClapListener(lambda: loop.call_soon_threadsafe(voice.arm), config)
         self._clap.start()
         self.logger.info("Clap listener on: clap twice, then speak")
 

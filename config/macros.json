@@ -1,0 +1,21 @@
+{
+  "_help": "Macros: one phrase runs several steps. Say 'Jarvis, macro alpha' or any of its phrases. Every step still goes through JARVIS's normal approvals. Edit freely - JARVIS reloads this file without a restart.",
+  "macros": [
+    {
+      "name": "alpha",
+      "phrases": ["work setup", "start my work", "kaam shuru karo"],
+      "steps": [
+        {"tool": "open_application", "args": {"name": "vs code"}},
+        {"tool": "play_music", "args": {"query": "work mode"}},
+        {"tool": "ask_ai", "args": {"question": "Help me plan my work for today in 5 bullet points.", "service": "claude"}}
+      ]
+    },
+    {
+      "name": "chill",
+      "phrases": ["chill mode on", "relax time"],
+      "steps": [
+        {"tool": "play_music", "args": {"query": "relax mode"}}
+      ]
+    }
+  ]
+}

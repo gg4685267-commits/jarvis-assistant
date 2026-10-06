@@ -55,7 +55,8 @@ def console_confirm(request: ConfirmationRequest) -> bool:
         print()
         return False
 
-    approved = answer in ("yes", "y")
+    # Typed, so whitespace and case are already gone (.strip().lower() above).
+    approved = answer in ("yes", "y", "haan", "ha", "han", "yes please")
     print(s.ok("  approved") if approved else s.dim("  denied"))
     print()
     return approved

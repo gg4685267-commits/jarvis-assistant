@@ -376,16 +376,14 @@ def test_direct_route_decision_under_5ms():
 def test_site_search_routes_to_play_with_slots(text, query, site):
     match = classifier.classify(text)
     assert match.intent is Intent.PLAY
-    assert match.slots == {"query": query, "app": site}
+    assert match.slots == {"query": query, "app": site, "mode": "search"}
 
 
-def test_site_search_goes_direct_to_the_results_url():
+def test_site_search_goes_direct_to_the_results_page():
     decision = FastPathRouter().route("Open YouTube and search Aditya Singh")
     assert decision.tier == Tier.DIRECT
-    assert decision.tool_name == "browser_navigate"
-    assert decision.tool_args == {
-        "url": "https://www.youtube.com/results?search_query=aditya+singh"
-    }
+    assert decision.tool_name == "play_music"
+    assert decision.tool_args == {"query": "aditya singh", "site": "youtube", "mode": "search"}
 
 
 @pytest.mark.parametrize(

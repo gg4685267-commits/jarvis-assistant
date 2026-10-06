@@ -87,6 +87,11 @@ class ActionEngine:
             llm=self.llm, perception=self.perception,
         )
 
+        # Macros run each step through this engine's own policy-checked path.
+        macro_tool = self.registry.get_tool("run_macro")
+        if macro_tool is not None and hasattr(macro_tool, "bind"):
+            macro_tool.bind(self.run_tool)
+
         self.policy = PermissionPolicy.from_profile(profile)
         self._apply_configured_automation(root)
         self.audit = AuditLog(root / "logs" / "audit.log")
@@ -436,6 +441,19 @@ class ActionEngine:
         # "Rahul or Aman?" actually reaching the user, so it is handled here.
         if route.tier is Tier.CLARIFY and route.question:
             return await self._execute_clarify(task, route, started)
+
+        if (
+            route.tier is Tier.DIRECT
+            and route.tool_name == "whatsapp_send"
+            and self.registry.get_tool("whatsapp_send") is None
+            and self.registry.get_tool("whatsapp_desktop_send") is not None
+        ):
+            # No WhatsApp bridge installed: the desktop app, addressed by the
+            # contact's phone number - never the planner typing into WhatsApp
+            # Web (what happened on 2026-10-04), never "whichever chat is open".
+            route.tool_name = "whatsapp_desktop_send"
+            route.tool_args = {"recipient": route.tool_args.get("recipient", ""),
+                               "message": route.tool_args.get("message", "")}
 
         if (
             route.tier is Tier.DIRECT

@@ -208,6 +208,8 @@ class VoiceLoop:
         speaker: Any = None,
         telemetry: Any = None,
         face: Any = None,
+        focus: Any = None,
+        on_ambient: Optional[Callable] = None,
     ):
         self.mic = mic
         self.transcriber = transcriber
@@ -243,6 +245,15 @@ class VoiceLoop:
         #: set by a double clap (`arm`).
         self._armed_until = 0.0
         self.speaker_rejections = 0
+        #: Owner focus (voice/focus.py): mutes other voices in an addressed
+        #: utterance. None: the whole utterance is used, as before.
+        self.focus = focus
+        self.focus_rewrites = 0
+        #: Called with (audio, transcript) for every utterance that was NOT
+        #: addressed to JARVIS - the song listener's ears. Its text is the
+        #: wake pass's, so this costs no extra transcription.
+        self.on_ambient = on_ambient
+        self._ambient_tasks: set = set()
         self._register_controls()
 
     # ---- state -------------------------------------------------------------
@@ -305,7 +316,7 @@ class VoiceLoop:
             self.logger.error(f"voice check failed, ignoring command: {e}")
             verdict = None
         if verdict is not None and verdict.accepted:
-            self._pop("verified", "Voice verified")
+            self._pop("verified", self._verified_detail(verdict))
             return True
         score = "" if verdict is None else f" (score {verdict.score} < {verdict.threshold})"
         tried_face = self.face is not None and getattr(self.face, "enrolled", False)
@@ -322,6 +333,73 @@ class VoiceLoop:
         )
         await self._to(VoicePhase.IDLE)
         return False
+
+    @staticmethod
+    def _verified_detail(verdict: Any) -> str:
+        """The island's "Voice verified", plus lock v2's confidence and condition."""
+        detail = "Voice verified"
+        confidence = getattr(verdict, "confidence", 0.0)
+        if confidence:
+            detail += f" · {confidence:.0%}"
+        condition = getattr(verdict, "condition", "normal")
+        if condition not in ("normal", "recent", "unknown", "none"):
+            detail += f" · {condition}"
+        return detail
+
+    @property
+    def _lock_active(self) -> bool:
+        return self.speaker is not None and bool(getattr(self.speaker, "enrolled", False))
+
+    async def _focus_owner(self, audio: Any, transcript: str) -> Tuple[Any, str]:
+        """Mute other voices and re-read only his words (voice/focus.py)."""
+        focus = self.focus
+        if focus is None or not transcript:
+            return audio, transcript  # nothing asked yet: nothing to clean
+        try:
+            result = await asyncio.to_thread(focus.isolate, audio)
+        except Exception as e:
+            self.logger.debug(f"owner focus failed, using the whole utterance: {e}")
+            return audio, transcript
+        if not result.changed:
+            return audio, transcript
+        from .focus import FOCUS_MIN_KEPT
+
+        if result.kept_fraction <= FOCUS_MIN_KEPT:
+            # Mostly someone else. With the lock on, the gated audio makes it
+            # refuse; with it off (test mode), keep what was heard.
+            return (result.audio if self._lock_active else audio), transcript
+        try:
+            text = await self.transcriber.transcribe(result.audio)
+        except Exception as e:
+            self.logger.debug(f"re-transcription after focus failed: {e}")
+            text = None
+        if not text:
+            return result.audio, transcript
+        from .commands import strip_wake_word
+
+        self.focus_rewrites += 1
+        focused = strip_wake_word(text).strip() or transcript
+        self.logger.info(f"owner focus: muted other voices; heard {focused!r} (was {transcript!r})")
+        return result.audio, focused
+
+    def _offer_ambient(self, audio: Any, transcript: str) -> None:
+        """Hand an unaddressed utterance to the ambient listener, never blocking."""
+        if self.on_ambient is None:
+            return
+        try:
+            result = self.on_ambient(audio, transcript)
+        except Exception as e:
+            self.logger.debug(f"ambient listener failed: {e}")
+            return
+        if asyncio.iscoroutine(result):
+            task = asyncio.create_task(result)
+            self._ambient_tasks.add(task)
+            task.add_done_callback(self._ambient_done)
+
+    def _ambient_done(self, task: "asyncio.Task") -> None:
+        self._ambient_tasks.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            self.logger.warning(f"ambient listener failed: {task.exception()}")
 
     async def _face_is_owner(self) -> bool:
         """The fallback when the voice is refused: his face, turning, on the
@@ -453,6 +531,10 @@ class VoiceLoop:
                 return turn
             turn.transcript = transcript
 
+            # Someone talking over him: keep his windows, re-read his words.
+            audio, transcript = await self._focus_owner(audio, transcript)
+            turn.transcript = transcript
+
             # Only speech already addressed to JARVIS reaches the voice lock,
             # so room conversation is never embedded, and a stranger's
             # command stops here: no routing, no reply, nothing run.
@@ -507,6 +589,7 @@ class VoiceLoop:
                 turn.woke = result.woke
                 if not result.woke:
                     self.logger.debug(f"not addressed to JARVIS: {result.reason}")
+                    self._offer_ambient(audio, result.transcript)
                     await self._to(VoicePhase.IDLE)
                     return None
                 await self._to(VoicePhase.WAKE_DETECTED)
@@ -708,6 +791,8 @@ class VoiceLoop:
             "wake": self.wake.stats() if self.wake is not None else None,
             "voice_lock": self.speaker.stats() if self.speaker is not None else None,
             "face_lock": self.face.stats() if self.face is not None else None,
+            "focus": self.focus.stats() if hasattr(self.focus, "stats") else None,
+            "focus_rewrites": self.focus_rewrites,
             "speaker_rejections": self.speaker_rejections,
             "routing": self.router.stats(),
         }

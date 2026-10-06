@@ -63,8 +63,19 @@ class BrowserSession:
             self._playwright = None
             raise
 
+        context = self._context
+        # Gautam closes this window by hand. Without this, the session kept the
+        # dead context and every later browser step failed with
+        # TargetClosedError until JARVIS restarted (seen 2026-10-04, 6 times).
+        context.on("close", lambda *_: self._forget(context))
         self.logger.info(f"Browser started (profile: {self.profile_dir})")
         return self._context
+
+    def _forget(self, context) -> None:
+        """The browser window went away: the next step starts a fresh one."""
+        if self._context is context:
+            self._context = None
+            self.logger.info("Browser window was closed; it will reopen on the next browser step")
 
     async def warm_driver(self) -> bool:
         """Start only the automation driver - no browser, no window.
@@ -86,10 +97,22 @@ class BrowserSession:
         return True
 
     async def page(self):
-        """The active page, creating one if the browser has none."""
-        context = await self.ensure_open()
-        pages = [p for p in context.pages if not p.is_closed()]
-        return pages[-1] if pages else await context.new_page()
+        """The active page, creating one if the browser has none.
+
+        A context that died without its close event (a crash, a killed
+        process) surfaces here as an error on new_page: forget it and launch
+        once more rather than failing every step after it.
+        """
+        for attempt in (1, 2):
+            context = await self.ensure_open()
+            try:
+                pages = [p for p in context.pages if not p.is_closed()]
+                return pages[-1] if pages else await context.new_page()
+            except Exception as e:
+                if attempt == 2 or "closed" not in str(e).lower():
+                    raise
+                self.logger.info(f"browser context was dead ({e.__class__.__name__}); relaunching")
+                self._forget(context)
 
     async def close(self) -> None:
         """Shut the browser down. Safe to call when already closed."""

@@ -101,19 +101,20 @@ def test_existing_intents_are_unchanged():
 
 # ---- routing ----------------------------------------------------------------
 
-def test_play_routes_direct_to_one_navigation():
-    """One round trip, not navigate + focus + type + debounce + click."""
+def test_play_routes_direct_to_play_music():
+    """Direct, no model - and to play_music in the default browser, not the
+    automation browser (which failed every music request on 2026-10-04)."""
     decision = FastPathRouter().route("play arijit singh")
     assert decision.tier is Tier.DIRECT
-    assert decision.tool_name == "browser_navigate"
+    assert decision.tool_name == "play_music"
     assert decision.model_call_needed is False
-    assert "youtube.com" in decision.tool_args["url"]
+    assert decision.tool_args == {"query": "arijit singh", "site": "", "mode": "play"}
 
 
-def test_hindi_play_routes_to_a_url():
+def test_hindi_play_routes_to_play_music():
     decision = FastPathRouter().route("मेरा favorite song चला दो")
     assert decision.tier is Tier.DIRECT
-    assert "search_query=favorite+song" in decision.tool_args["url"]
+    assert decision.tool_args["query"] == "favorite song"
 
 
 def test_an_unresolvable_site_plans_rather_than_opening_nothing():
@@ -123,8 +124,10 @@ def test_an_unresolvable_site_plans_rather_than_opening_nothing():
     assert "winamp" in decision.reason
 
 
-def test_multi_clause_play_still_goes_to_planning():
-    """Documents a real gap: "open youtube AND play X" needs sequence output,
-    which exists in the prompt block but not in the router."""
+def test_open_youtube_and_play_goes_direct_now():
+    """This test used to document a gap: "open youtube AND play X" went to the
+    planner - which, on 2026-10-04, failed it every time. play_music opens the
+    site *and* plays the track, so it is one direct step now."""
     decision = FastPathRouter().route("open youtube and play arijit singh")
-    assert decision.tier is Tier.COMPACT_PLANNER
+    assert decision.tier is Tier.DIRECT
+    assert decision.tool_args == {"query": "arijit singh", "site": "youtube", "mode": "play"}

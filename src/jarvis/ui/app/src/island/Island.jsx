@@ -39,9 +39,10 @@ const QUICK_ACTIONS = [
 /**
  * Frames that pop the island into full mode (voice/runtime.py `_pop`): the
  * wake word, a double clap, a voice or face that passed the lock, and the
- * face check asking him to look at the camera when his voice was not known.
+ * face check asking him to look at the camera when his voice was not known,
+ * and the song listener ("Heard you singing · Playing Kesariya").
  */
-const POP_INTENTS = new Set(['wake', 'clap', 'verified', 'face']);
+const POP_INTENTS = new Set(['wake', 'clap', 'verified', 'face', 'song']);
 
 /** How long "Voice not recognised" holds the centre, in ms. */
 const LOCKED_HOLD_MS = 4000;

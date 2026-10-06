@@ -124,13 +124,26 @@ def _default_registrations() -> Dict[Intent, Tuple[str, ArgsBuilder]]:
         # One navigation, not a search box: see `fastpath.media`. An
         # unresolvable request yields empty args, which `_decide` treats as a
         # miss and sends to planning rather than opening a blank URL.
+        # play_music, not browser_navigate: the user's default browser (his
+        # profile, signed in) and the exact track - not a results page in the
+        # automation browser, which died whenever its window was closed.
         Intent.PLAY: (
-            "browser_navigate",
+            "play_music",
             lambda slots: (
-                {"url": resolve_media(slots)[0]}
+                {"query": slots["query"], "site": slots.get("app", ""),
+                 "mode": slots.get("mode", "play")}
                 if resolve_media(slots)[0]
                 else {}
             ),
+        ),
+        Intent.ASK_AI: (
+            "ask_ai",
+            lambda slots: {"question": slots["question"], "service": slots.get("service", "")}
+            if slots.get("question") else {},
+        ),
+        Intent.RUN_MACRO: (
+            "run_macro",
+            lambda slots: {"name": slots["name"]} if slots.get("name") else {},
         ),
         Intent.SEARCH_FILES: (
             "search_files",

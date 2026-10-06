@@ -147,3 +147,4 @@ def test_dangerous_schemes_are_refused(url):
 
     with pytest.raises(ToolError):
         normalize_url(url)
+

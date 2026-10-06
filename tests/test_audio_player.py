@@ -150,10 +150,12 @@ def test_empty_audio_reports_rather_than_raising(fake_sd):
     assert isinstance(result, PlaybackResult) and not result.played
 
 
-def test_undecodable_audio_reports_reason(fake_sd):
+def test_undecodable_audio_reports_reason(fake_sd, monkeypatch):
     import sys
 
-    sys.modules.setdefault("soundfile", None)
+    # monkeypatch, not sys.modules.setdefault: the bare version leaked a None
+    # "soundfile" into every later test (librosa imports it at import time).
+    monkeypatch.setitem(sys.modules, "soundfile", None)
     result = asyncio.run(AudioPlayer().play(b"\x00garbage"))
     assert not result.played and result.reason
     assert fake_sd.played == []

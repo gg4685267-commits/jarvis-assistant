@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import threading
 from dataclasses import dataclass
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, List, Optional, Tuple
 
 logger = logging.getLogger("jarvis.voice.clap")
 
@@ -60,6 +60,8 @@ class ClapDetector:
         self._quiet_until = 0.0
         self.claps_heard = 0
         self.doubles = 0
+        #: (time, peak RMS) of every clap heard - calibration fits to these.
+        self.events: List[Tuple[float, float]] = []
 
     def _high_share(self, frame: Any) -> float:
         import numpy as np
@@ -92,7 +94,7 @@ class ClapDetector:
             candidate["peak"] = max(candidate["peak"], rms)
             if rms < candidate["peak"] * cfg.decay_fraction:
                 self._candidate = None
-                fired = self._clap(candidate["at"])
+                fired = self._clap(candidate["at"], candidate["peak"])
             elif candidate["frames"] > cfg.max_decay_frames:
                 self._candidate = None  # lasted too long: speech or noise
         elif rms > max(cfg.min_rms, self.floor * cfg.rise_ratio):
@@ -114,9 +116,11 @@ class ClapDetector:
     def _track_floor(self, rms: float) -> None:
         self.floor = max(1e-4, 0.95 * self.floor + 0.05 * rms)
 
-    def _clap(self, at: float) -> bool:
+    def _clap(self, at: float, peak: float = 0.0) -> bool:
         cfg = self.config
         self.claps_heard += 1
+        self.events.append((at, peak))
+        del self.events[:-200]
         self._claps = [c for c in self._claps if at - c <= cfg.max_gap_s] + [at]
         if len(self._claps) == 2 and cfg.min_gap_s <= at - self._claps[0] <= cfg.max_gap_s:
             self._fire_at = at + cfg.settle_s
@@ -140,6 +144,7 @@ class ClapListener:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.error: Optional[str] = None
+        self.restarts = 0
 
     @staticmethod
     def available() -> bool:
@@ -171,23 +176,41 @@ class ClapListener:
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout)
 
-    def _run(self) -> None:  # pragma: no cover - hardware
-        import sounddevice as sd
+    def _run(self) -> None:
+        """Listen until stopped - and come back after a mic error.
 
+        Seen 2026-10-04 01:29: a driver error ("no driver installed") killed
+        this thread for good while the voice loop reconnected. Now it
+        retries with backoff (1 s doubling to 30 s), like the voice loop.
+        """
+        backoff = 1.0
         try:
-            with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, blocksize=FRAME, dtype="float32") as stream:
-                while not self._stop.is_set():
-                    frame, _ = stream.read(FRAME)
-                    if self.detector.feed(frame.reshape(-1)):
-                        try:
-                            self.on_double_clap()
-                        except Exception as e:
-                            logger.debug(f"clap handler failed: {e}")
-        except Exception as e:
-            self.error = str(e)
-            logger.warning(f"clap listener stopped: {e}")
+            while not self._stop.is_set():
+                try:
+                    self._listen()
+                    backoff = 1.0
+                except Exception as e:
+                    self.error = str(e)
+                    self.restarts += 1
+                    logger.warning(f"clap listener lost the mic ({e}); retrying in {backoff:.0f} s")
+                    if self._stop.wait(backoff):
+                        break
+                    backoff = min(backoff * 2, 30.0)
         finally:
             self._thread = None
+
+    def _listen(self) -> None:  # pragma: no cover - hardware
+        import sounddevice as sd
+
+        with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, blocksize=FRAME, dtype="float32") as stream:
+            self.error = None
+            while not self._stop.is_set():
+                frame, _ = stream.read(FRAME)
+                if self.detector.feed(frame.reshape(-1)):
+                    try:
+                        self.on_double_clap()
+                    except Exception as e:
+                        logger.debug(f"clap handler failed: {e}")
 
 
 def _try_it(seconds: float = 15.0) -> None:  # pragma: no cover - hardware
