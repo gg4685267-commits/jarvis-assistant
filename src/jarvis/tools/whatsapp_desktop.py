@@ -55,6 +55,37 @@ def foreground_title() -> str:
     return buffer.value
 
 
+def focused_text() -> Optional[str]:
+    """Text of the control that has keyboard focus (WhatsApp's message box),
+    or None when it cannot be read. Read-only UI Automation: no input."""
+    try:
+        import uiautomation as auto
+
+        control = auto.GetFocusedControl()
+        if control is None:
+            return None
+        for getter in (
+            lambda c: c.GetValuePattern().Value,
+            lambda c: c.GetLegacyIAccessiblePattern().Value,
+            lambda c: c.GetTextPattern().DocumentRange.GetText(-1),
+        ):
+            try:
+                value = getter(control)
+            except Exception:
+                continue
+            if value is not None:
+                return str(value)
+        return None
+    except Exception as e:
+        logger.debug(f"focused text unreadable: {e}")
+        return None
+
+
+def _same_text(a: Optional[str], b: str) -> bool:
+    squash = lambda t: re.sub(r"\s+", " ", str(t or "")).strip().casefold()
+    return bool(a) and squash(a) == squash(b)
+
+
 def press_enter() -> None:
     import ctypes
 
@@ -82,11 +113,14 @@ class WhatsAppDesktopSendTool(Tool):
 
     def __init__(self, people: Any = None, opener: Callable[[str], Any] = None,
                  title: Callable[[], str] = foreground_title, enter: Callable[[], None] = press_enter,
-                 wait_s: float = 20.0, poll_s: float = 0.25) -> None:
+                 compose: Callable[[], Optional[str]] = focused_text,
+                 wait_s: float = 20.0, poll_s: float = 0.25, confirm_s: float = 6.0) -> None:
         self._people = people
         self.opener = opener or (lambda url: os.startfile(url))
         self.title = title
         self.enter = enter
+        self.compose = compose
+        self.confirm_s = confirm_s
         self.wait_s = wait_s
         self.poll_s = poll_s
 
@@ -129,10 +163,32 @@ class WhatsAppDesktopSendTool(Tool):
             return ToolResult.failure(
                 self.name, f"WhatsApp did not come to the front - the message to {name} is NOT sent "
                            "(it is waiting in the chat box)")
-        await asyncio.sleep(1.2)  # the chat finishes opening and the text lands in the box
+        # The window title is always just "WhatsApp", so it cannot say which
+        # chat is open. What can: our text was put into *that number's* chat
+        # box by the link and nowhere else. If the focused box does not hold
+        # exactly our message, Enter would go to some other chat (the
+        # 2026-09-11 incident) - so nothing is pressed.
+        landed = False
+        deadline = time.monotonic() + self.confirm_s
+        while time.monotonic() < deadline:
+            await asyncio.sleep(self.poll_s)
+            if "whatsapp" not in self.title().lower():
+                return ToolResult.failure(self.name, f"focus moved away from WhatsApp - message to {name} NOT sent")
+            if _same_text(await asyncio.to_thread(self.compose), message):
+                landed = True
+                break
+        if not landed:
+            return ToolResult.failure(
+                self.name, f"I couldn't confirm the message is in {name}'s chat box, so I did NOT press "
+                           "send. Check WhatsApp - the text may be waiting there.")
         if "whatsapp" not in self.title().lower():
             return ToolResult.failure(self.name, f"focus moved away from WhatsApp - message to {name} NOT sent")
         await asyncio.to_thread(self.enter)
+        await asyncio.sleep(min(0.6, self.confirm_s))
+        after = await asyncio.to_thread(self.compose)
+        if _same_text(after, message):
+            return ToolResult.failure(
+                self.name, f"I pressed send but the message is still in {name}'s box - it may NOT have gone.")
         logger.info(f"whatsapp: sent to {name} (+{digits[:4]}...)")
-        return ToolResult.success(self.name, output={"recipient": name},
+        return ToolResult.success(self.name, output={"recipient": name, "confirmed": True},
                                   observation=f"Sent to {name} on WhatsApp: {message}")
