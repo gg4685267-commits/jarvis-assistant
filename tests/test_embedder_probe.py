@@ -51,16 +51,18 @@ def test_offline_skips_the_probe_entirely(monkeypatch):
 def test_the_probe_runs_once_per_process(monkeypatch):
     monkeypatch.delenv(embeddings.OFFLINE_ENV, raising=False)
     calls = []
+    # Patched on LMStudioEmbedder, so OllamaEmbedder (a subclass) records too:
+    # each local server is probed once, however many stores are built.
     monkeypatch.setattr(
         LMStudioEmbedder, "available",
-        lambda self: calls.append("probe") or False,
+        lambda self: calls.append(type(self).__name__) or False,
     )
     monkeypatch.setattr(OpenAIEmbedder, "available", lambda self: False)
 
     for _ in range(5):
         build_embedder()
 
-    assert len(calls) == 1, "a dead port was probed more than once"
+    assert sorted(calls) == ["LMStudioEmbedder", "OllamaEmbedder"], "a dead port was probed more than once"
 
 
 def test_refresh_re_probes_after_a_server_starts(monkeypatch):
@@ -113,3 +115,22 @@ def test_memory_store_construction_does_not_probe(tmp_path, monkeypatch):
     store = MemoryStore(db_path=str(tmp_path / "memory.db"))
 
     assert isinstance(store.embedder, HashingEmbedder)
+
+
+def test_ollama_is_used_when_it_is_the_only_local_server(monkeypatch):
+    from jarvis.memory.embeddings import OllamaEmbedder
+
+    monkeypatch.delenv(embeddings.OFFLINE_ENV, raising=False)
+    monkeypatch.setattr(OpenAIEmbedder, "available", lambda self: False)
+
+    def available(self):
+        if isinstance(self, OllamaEmbedder):
+            self.model = "nomic-embed-text:latest"
+            return True
+        return False
+
+    monkeypatch.setattr(LMStudioEmbedder, "available", available)
+    chosen = build_embedder(refresh=True)
+    assert isinstance(chosen, OllamaEmbedder)
+    assert chosen.model == "nomic-embed-text:latest"
+    assert "localhost" not in chosen.base_url  # +2.1 s per request on this laptop

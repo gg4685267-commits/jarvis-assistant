@@ -129,7 +129,7 @@ class LMStudioProvider(Provider):
 
     def __init__(
         self,
-        base_url: str = "http://localhost:1234/v1",
+        base_url: str = "http://127.0.0.1:1234/v1",
         model: str = "qwen2.5-7b-instruct",
     ):
         self.base_url = base_url
@@ -256,7 +256,7 @@ class OllamaProvider(LMStudioProvider):
 
     def __init__(
         self,
-        base_url: str = "http://localhost:11434/v1",
+        base_url: str = "http://127.0.0.1:11434/v1",
         model: str = "qwen3:4b-instruct",
         keep_alive: str = "-1",
     ):
@@ -910,7 +910,7 @@ def build_default_router(bus=None, config=None) -> ModelRouter:
             )
         )
 
-    base_url = "http://localhost:1234/v1"
+    base_url = "http://127.0.0.1:1234/v1"
     model = "qwen2.5-7b-instruct"
     if config is not None:
         lm = config.get_lm_studio_config()

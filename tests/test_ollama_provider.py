@@ -148,7 +148,7 @@ def test_config_reads_the_settings_yaml_section(monkeypatch):
     got = cfg.get_ollama_config()
     assert got["model"] == "qwen3:8b"
     assert got["keep_alive"] == "30m"
-    assert got["base_url"] == "http://localhost:11434/v1"
+    assert got["base_url"] == "http://127.0.0.1:11434/v1"
     assert got["enabled"] is True
 
 

@@ -69,7 +69,7 @@ class Config:
     def get_lm_studio_config(self) -> Dict[str, str]:
         """Get LM Studio configuration."""
         return {
-            "base_url": self.get("LM_STUDIO_BASE_URL", "http://localhost:1234/v1"),
+            "base_url": self.get("LM_STUDIO_BASE_URL", "http://127.0.0.1:1234/v1"),
             "model": self.get("LM_STUDIO_MODEL", "qwen2.5-7b-instruct"),
         }
 
@@ -85,7 +85,7 @@ class Config:
         return {
             "enabled": str(enabled).strip().lower() not in ("0", "false", "no", "off"),
             "base_url": os.environ.get("JARVIS_OLLAMA_BASE_URL")
-            or self.get("ollama.base_url", "http://localhost:11434/v1"),
+            or self.get("ollama.base_url", "http://127.0.0.1:11434/v1"),
             "model": os.environ.get("JARVIS_OLLAMA_MODEL")
             or self.get("ollama.model", "qwen3:4b-instruct"),
             "keep_alive": str(

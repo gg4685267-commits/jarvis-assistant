@@ -17,7 +17,7 @@ class LMStudioClient:
 
     def __init__(
         self,
-        base_url: str = "http://localhost:1234/v1",
+        base_url: str = "http://127.0.0.1:1234/v1",
         model: str = "qwen2.5-7b-instruct",
         temperature: float = 0.7,
         max_tokens: int = 2048,

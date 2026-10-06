@@ -372,27 +372,43 @@ async def test_context_render_stays_compact():
 # ---- memory quality: retrieval must influence decisions --------------------
 
 
-@pytest.mark.asyncio
-async def test_successful_multistep_task_produces_a_procedural_memory(tmp_path):
-    """Recording what happened is not enough; how it was done is the reusable part."""
-    from jarvis.memory.embeddings import HashingEmbedder
-    from jarvis.memory.store import MemoryStore
+def _backup_task(verified=True):
     from jarvis.tasks.task import StepStatus, Task
 
-    memory = MemoryStore(db_path=str(tmp_path / "m.db"), embedder=HashingEmbedder())
     task = Task(request="back up my notes")
     task.intent = "copy notes to the backup folder"
     for index, tool in enumerate(("search_files", "copy_file")):
         step = Step(intent=f"do {tool}", tool=tool, args={}, index=index)
         step.status, step.result = StepStatus.SUCCEEDED, ToolResult.success(tool)
+        step.verification = "confirmed: checked" if verified else "unverifiable: no check"
         task.steps.append(step)
     task.succeed()
+    return task
 
-    await memory.record_task(task)
+
+@pytest.mark.asyncio
+async def test_successful_multistep_task_produces_a_procedural_memory(tmp_path):
+    """Recording what happened is not enough; how it was done is the reusable part."""
+    from jarvis.memory.embeddings import HashingEmbedder
+    from jarvis.memory.store import MemoryStore
+
+    memory = MemoryStore(db_path=str(tmp_path / "m.db"), embedder=HashingEmbedder())
+    await memory.record_task(_backup_task())
     procedures = await memory.recall("back up notes", entry_type="procedural")
 
-    assert procedures, "a successful multi-step task should teach a procedure"
+    assert procedures, "a verified multi-step task should teach a procedure"
     assert "search_files" in procedures[0].content
+
+
+@pytest.mark.asyncio
+async def test_unverified_success_teaches_no_procedure(tmp_path):
+    # The planner reads procedures as hints; an unchecked one is a bad hint.
+    from jarvis.memory.embeddings import HashingEmbedder
+    from jarvis.memory.store import MemoryStore
+
+    memory = MemoryStore(db_path=str(tmp_path / "m.db"), embedder=HashingEmbedder())
+    await memory.record_task(_backup_task(verified=False))
+    assert await memory.recall("back up notes", entry_type="procedural") == []
 
 
 @pytest.mark.asyncio

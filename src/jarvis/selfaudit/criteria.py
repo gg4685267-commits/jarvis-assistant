@@ -395,19 +395,32 @@ def probe_model_reachable(root: Path) -> Measurement:
     import urllib.error
     import urllib.request
 
-    base = os.environ.get("LM_STUDIO_BASE_URL", "http://localhost:1234/v1")
-    try:
-        with urllib.request.urlopen(f"{base}/models", timeout=2) as r:
-            payload = json.load(r)
-        ids = [m.get("id") for m in payload.get("data", [])]
+    # Both local servers JARVIS can use. Checking only LM Studio reported "no
+    # provider" for weeks while Ollama was serving qwen3:8b to the planner.
+    servers = (
+        ("LM Studio", os.environ.get("LM_STUDIO_BASE_URL", "http://127.0.0.1:1234/v1")),
+        ("Ollama", os.environ.get("JARVIS_OLLAMA_BASE_URL", "http://127.0.0.1:11434/v1")),
+    )
+    errors, empty = [], []
+    for label, base in servers:
+        base = base.rstrip("/")
+        if not base.endswith("/v1"):
+            base += "/v1"
+        try:
+            with urllib.request.urlopen(f"{base}/models", timeout=2) as r:
+                payload = json.load(r)
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            errors.append(f"{label}: {type(e).__name__}")
+            continue
+        ids = [m.get("id") for m in payload.get("data", []) if "embed" not in str(m.get("id", ""))]
         if ids:
-            return Measurement.passed(f"local model server: {ids[0]}")
-        return Measurement.partial(0.4, "local server up but serving no model")
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        return Measurement.failed(
-            f"no provider reachable (local: {type(e).__name__}); "
-            "the planner cannot run"
-        )
+            return Measurement.passed(f"{label} serving {ids[0]}")
+        empty.append(label)
+    if empty:
+        return Measurement.partial(0.4, f"{', '.join(empty)} up but serving no chat model")
+    return Measurement.failed(
+        f"no provider reachable ({'; '.join(errors)}); the planner cannot run"
+    )
 
 
 def probe_real_embedder(root: Path) -> Measurement:

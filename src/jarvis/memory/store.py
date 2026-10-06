@@ -210,6 +210,33 @@ class MemoryStore:
         self._touch(top)
         return top
 
+    async def reembed(self) -> Dict[str, int]:
+        """Re-embed stored entries whose vectors came from a different model.
+
+        Switching embedders leaves old rows at the old width; recall then
+        falls back to word overlap for them. This brings them up to the
+        current model. Only the embedding column is rewritten.
+        """
+        probe = await self.embedder.embed("dimension probe")
+        width = len(probe)
+        done = skipped = failed = 0
+        for entry in self._load_entries():
+            if entry.embedding and len(entry.embedding) == width:
+                skipped += 1
+                continue
+            try:
+                vector = await self.embedder.embed(entry.content)
+            except Exception as e:
+                self.logger.warning(f"re-embed failed for {entry.id}: {e}")
+                failed += 1
+                continue
+            entry.embedding = vector
+            with self._lock, self._connect() as conn:
+                conn.execute("UPDATE memory_entries SET embedding = ? WHERE id = ?",
+                             (json.dumps(vector), entry.id))
+            done += 1
+        return {"reembedded": done, "already_current": skipped, "failed": failed, "width": width}
+
     def recall_sync(self, query: str, limit: int = 5, **kwargs) -> List[MemoryEntry]:
         """Blocking recall for callers outside async code."""
         try:
@@ -336,8 +363,11 @@ class MemoryStore:
                 )
             )
 
-        # How the task was actually accomplished - the reusable part.
-        if task.status.value == "succeeded" and len(task.steps) > 1:
+        # How the task was actually accomplished - the reusable part. Only
+        # from verified runs: the planner reads these as hints, and unverified
+        # "recipes" taught it that "send a WhatsApp text" was open + read.
+        if (task.status.value == "succeeded" and len(task.steps) > 1
+                and all(getattr(s, "verified", False) for s in task.steps)):
             recipe = " then ".join(f"{s.tool}({s.intent})" for s in task.steps)
             entries.append(
                 MemoryEntry(
