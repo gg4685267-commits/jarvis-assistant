@@ -169,9 +169,12 @@ def test_an_unauthorized_device_says_so_specifically():
     assert "Allow" in bridge._offline_detail()
 
 
-def test_no_adb_at_all_is_ABSENT():
+def test_no_adb_at_all_is_ABSENT(monkeypatch):
+    from jarvis.phone import adb
     from jarvis.phone.adb import AdbClient
 
+    # adb_path=None means "look for it", and this laptop has platform-tools.
+    monkeypatch.setattr(adb, "find_adb", lambda: None)
     bridge = PhoneBridge(AdbClient(adb_path=None, runner=lambda a, t: None))
     assert bridge.state is BridgeState.ABSENT
     assert "platform-tools" in bridge._offline_detail()

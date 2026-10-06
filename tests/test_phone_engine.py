@@ -122,12 +122,14 @@ def test_phone_tools_are_registered_when_the_bridge_has_adb(engine):
         assert engine.registry.get_tool(name) is not None, f"{name} not registered"
 
 
-def test_phone_tools_are_not_registered_without_adb(tmp_path, people):
+def test_phone_tools_are_not_registered_without_adb(tmp_path, people, monkeypatch):
     """`tools/base.py`: a registered tool whose dependency is absent is worse
     than a missing one - the planner builds a plan around it and discovers the
     truth mid-execution."""
+    from jarvis.phone import adb
     from jarvis.phone.adb import AdbClient
 
+    monkeypatch.setattr(adb, "find_adb", lambda: None)  # this laptop has adb
     built = ActionEngine(
         llm=object(),
         project_root=tmp_path,
