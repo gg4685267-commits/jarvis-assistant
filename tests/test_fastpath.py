@@ -29,6 +29,8 @@ PHRASINGS = [
     ("ask claude what is rust", Intent.ASK_AI),
     ("macro alpha", Intent.RUN_MACRO),
     ("search google for weather in delhi", Intent.WEB_SEARCH),
+    ("volume up", Intent.DEVICE),
+    ("take a screenshot", Intent.SCREENSHOT),
     # SEND_MESSAGE
     ("message rahul that the build is green", Intent.SEND_MESSAGE),
     ("tell aman the deploy finished", Intent.SEND_MESSAGE),

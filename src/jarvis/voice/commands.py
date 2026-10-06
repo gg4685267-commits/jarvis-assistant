@@ -56,6 +56,8 @@ class VoiceIntent(str, Enum):
     PAUSE_PERCEPTION = "pause_perception"
     RESUME_PERCEPTION = "resume_perception"
     STOP_TASK = "stop_task"
+    EMERGENCY_STOP = "emergency_stop"
+    RELEASE_STOP = "release_stop"
     TASK_STATUS = "task_status"
     CONTINUE_TASK = "continue_task"
     REPEAT = "repeat"
@@ -112,10 +114,17 @@ CONTROL_PATTERNS: Tuple[Tuple[VoiceIntent, re.Pattern], ...] = (
     (VoiceIntent.PAUSE_PERCEPTION, re.compile(r"\b(pause|stop|disable|turn off) (the )?(perception|screen watching|watching|monitoring)\b")),
     (VoiceIntent.RESUME_PERCEPTION, re.compile(r"\b(resume|start|enable|turn on) (the )?(perception|screen watching|watching|monitoring)\b")),
     (VoiceIntent.TASK_STATUS, re.compile(r"\b(show|what'?s?|check|how'?s) (the |my |your )?(current |active |that )?task|what are you (doing|working on)|task status\b")),
-    (VoiceIntent.CONTINUE_TASK, re.compile(r"\b(continue|resume|keep going|carry on|pick up where)\b")),
+    # Releasing comes before stopping: "release the emergency stop" contains "stop".
+    (VoiceIntent.RELEASE_STOP, re.compile(r"\b(release|clear|reset|lift|undo|remove|turn off|switch off|disable|cancel|end)( the)? (emergency stop|e ?stop|emergency|lockdown|lock down)\b|\b(resume everything|unfreeze|you can continue now)\b")),
+    (VoiceIntent.EMERGENCY_STOP, re.compile(r"^(jarvis )?(emergency stop|stop everything|stop all( actions)?|abort everything|abort all|freeze)( now)?$")),
+    # "resume the music" is a media key, not a task.
+    (VoiceIntent.CONTINUE_TASK, re.compile(r"\b(continue|resume|keep going|carry on|pick up where)\b(?! (the )?(music|songs?|gaana|video|playback|track))")),
     (VoiceIntent.CANCEL, re.compile(r"\b(never ?mind|forget it|cancel that|ignore that)\b")),
     (VoiceIntent.REPEAT, re.compile(r"\b(say that again|repeat that|what did you say|come again)\b")),
-    (VoiceIntent.STOP_TASK, re.compile(r"\b(stop|abort|halt|cancel)( the| that| this)?( task| job| work| it)?\b")),
+    # The whole utterance, not any sentence containing "stop": on 2026-10-04
+    # "stop the music" engaged the emergency stop and froze JARVIS, and so did
+    # "bus stop near me". This one cancels running work and does NOT latch.
+    (VoiceIntent.STOP_TASK, re.compile(r"^(jarvis )?(stop|abort|halt|cancel|ruko|ruk jao|bas|band karo|band kar do)( the| that| this)?( task| job| work| it| action)?( now| please)?$")),
 )
 
 

@@ -606,6 +606,8 @@ class JARVIS:
         router.register_control(VoiceIntent.RESUME_PERCEPTION, self._voice_resume_perception)
         router.register_control(VoiceIntent.TASK_STATUS, self._voice_task_status)
         router.register_control(VoiceIntent.STOP_TASK, self._voice_stop_task)
+        router.register_control(VoiceIntent.EMERGENCY_STOP, self._voice_emergency_stop)
+        router.register_control(VoiceIntent.RELEASE_STOP, self._voice_release_stop)
         router.register_control(VoiceIntent.CONTINUE_TASK, self._voice_continue_task)
         router.register_control(VoiceIntent.IDENTIFY_SONG, self._voice_identify_song)
         router.register_control(VoiceIntent.SONG_LISTEN_ON, self._voice_song_listen_on)
@@ -910,10 +912,27 @@ class JARVIS:
         return "; ".join(task.brief() for task in active[:3])
 
     def _voice_stop_task(self, _route) -> str:
+        """Plain "stop": cancel what is running, and stay usable."""
+        if self.actions is None:
+            return "Nothing to stop."
+        stopped = self.actions.cancel_running("voice command")
+        return f"Stopped {stopped} action(s)." if stopped else "Nothing was running."
+
+    def _voice_emergency_stop(self, _route) -> str:
+        """"Emergency stop": cancel, and refuse every action until released."""
         if self.actions is None:
             return "Nothing to stop."
         stopped = self.actions.emergency_stop("voice command")
-        return f"Stopped {stopped} action(s)." if stopped else "Nothing was running."
+        return (f"Emergency stop. Stopped {stopped} action(s). "
+                "Say 'release the emergency stop' when you want me back.")
+
+    def _voice_release_stop(self, _route) -> str:
+        if self.actions is None:
+            return "Nothing to release."
+        if not self.actions.estop.engaged:
+            return "The emergency stop isn't on."
+        self.actions.resume()
+        return "Emergency stop released. I'm listening."
 
     async def _voice_continue_task(self, _route) -> str:
         if self.actions is None:

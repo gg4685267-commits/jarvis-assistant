@@ -45,6 +45,8 @@ class Intent(str, Enum):
     ASK_AI = "ask_ai"
     RUN_MACRO = "run_macro"
     WEB_SEARCH = "web_search"
+    DEVICE = "device_control"
+    SCREENSHOT = "screenshot"
     # ---- phone (§9) -------------------------------------------------------
     # §9's MESSAGE_CONTACT is SEND_MESSAGE above, and its OPEN_APPLICATION is
     # OPEN_APP. Neither is duplicated: a second member meaning the same thing
@@ -301,6 +303,25 @@ _WEB_SEARCH_PATTERNS = (
     re.compile(r"^google (?:pe|par|pr|p|on|me|mein) (?P<query>.+?)(?: (?:search|dhundo|dhoondo|khojo)(?: karo| kar do| kijiye| kro)?)?$"),
     re.compile(r"^google (?P<query>.+)$"),
 )
+#: Media keys, volume and lock: one key press each, never a model call.
+#: Order matters - "stop the music" must be a pause, not the emergency stop,
+#: and "play next song" must not search YouTube for "next song".
+_MEDIA_NOUN = r"(?:the )?(?:music|song|songs|gaana|gana|video|playback|track|audio)"
+_DEVICE_PATTERNS = (
+    ("play_pause", re.compile(rf"^(?:pause|unpause)(?: {_MEDIA_NOUN}| it)?$|^(?:resume|continue|stop|close) {_MEDIA_NOUN}$")),
+    ("play_pause", re.compile(rf"^(?:play|resume|continue) {_MEDIA_NOUN} again$|^{_MEDIA_NOUN} (?:rok(?:o| do)|band(?: karo| kar do)?|pause karo)$")),
+    ("next", re.compile(r"^(?:play )?(?:the )?(?:next|agla|agla wala)(?: song| track| video| gaana)?$|^skip(?: this| the)?(?: song| track| video| it)?$")),
+    ("previous", re.compile(r"^(?:play )?(?:the )?(?:previous|last|pichla)(?: song| track| video| gaana)$|^(?:go )?back (?:a|one) (?:song|track)$")),
+    ("volume_up", re.compile(r"^(?:volume up|turn (?:it|the volume) up|increase (?:the )?volume|raise (?:the )?volume|louder|awaaz (?:badhao|tez karo|badha do))$")),
+    ("volume_down", re.compile(r"^(?:volume down|turn (?:it|the volume) down|decrease (?:the )?volume|lower (?:the )?volume|reduce (?:the )?volume|quieter|softer|awaaz (?:kam karo|kam kar do|dheere karo))$")),
+    ("mute", re.compile(r"^(?:un)?mute(?: the)?(?: sound| audio| volume| it| speakers?| laptop)?$|^awaaz band karo$")),
+    ("lock_screen", re.compile(r"^lock(?: the| my)? (?:screen|computer|laptop|pc|system)$|^(?:screen|laptop) lock karo$")),
+)
+_SET_VOLUME_RE = re.compile(
+    r"^(?:set|change|turn|put) (?:the )?volume (?:to|at) (?P<level>\d{1,3})(?: percent| %|%)?$"
+    r"|^volume (?:to |at )?(?P<level2>\d{1,3})(?: percent| %|%)?$")
+_SCREENSHOT_RE = re.compile(r"^(?:take|capture|grab) (?:a )?(?:screenshot|screen ?shot|screen capture)$|^screenshot(?: lo| le lo)?$")
+
 #: "close unused apps" is a request about idle apps, not an app named "unused apps".
 _NOT_AN_APP = re.compile(r"\b(?:unused|idle|background|extra|useless|all the apps|all apps|other apps)\b")
 #: "open youtube and play X" - failed every time on 2026-10-04 (it went to the
@@ -408,6 +429,7 @@ class IntentClassifier:
             or self._match_macro(normalized)
             or self._match_ask_ai(normalized)
             or self._match_phone(normalized, raw)
+            or self._match_device(normalized)
             or self._match_web_search(normalized)
             or self._match_play(normalized)
             or self._match_site_search(normalized)
@@ -520,6 +542,20 @@ class IntentClassifier:
                     return Intent.PLAY, 0.9, {"query": inner, "app": site_first.group("app")}
             if query and _slot_is_reasonable(query):
                 return Intent.PLAY, 0.8, {"query": query, "app": ""}
+        return None
+
+    @staticmethod
+    def _match_device(text: str) -> Optional[Tuple[Intent, float, Dict[str, str]]]:
+        if _SCREENSHOT_RE.match(text):
+            return Intent.SCREENSHOT, 0.95, {}
+        found = _SET_VOLUME_RE.match(text)
+        if found:
+            level = found.group("level") or found.group("level2")
+            if level is not None and 0 <= int(level) <= 100:
+                return Intent.DEVICE, 0.95, {"action": "set_volume", "level": level}
+        for action, pattern in _DEVICE_PATTERNS:
+            if pattern.match(text):
+                return Intent.DEVICE, 0.95, {"action": action}
         return None
 
     @staticmethod

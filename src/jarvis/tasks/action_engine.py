@@ -844,6 +844,12 @@ class ActionEngine:
         )
         return cancelled
 
+    def cancel_running(self, reason: str = "user requested") -> int:
+        """Cancel running tasks without latching the emergency stop."""
+        cancelled = self.engine.cancel_all()
+        self.audit.record(event="tasks_cancelled", detail=f"{reason}; cancelled {cancelled} task(s)")
+        return cancelled
+
     def resume(self) -> None:
         self.estop.reset()
         self.audit.record(event="emergency_stop_cleared")
