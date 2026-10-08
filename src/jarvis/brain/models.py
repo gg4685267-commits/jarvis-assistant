@@ -314,16 +314,31 @@ class OllamaProvider(LMStudioProvider):
         return await self._set_residency(0)
 
 
+#: The cloud brain for hard work (planning, long documents). Gautam chose on
+#: 2026-10-08: hard tasks go to Claude, everything else stays on the laptop.
+DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
+#: Thinking is always on for this model and is counted in max_tokens, so a
+#: small cap cuts the answer off mid-thought. Streaming keeps big caps safe.
+MIN_CLAUDE_MAX_TOKENS = 16000
+#: On a policy refusal the API re-runs the request on a fallback model by
+#: itself. JARVIS_CLAUDE_FALLBACKS=0 turns this off.
+CLAUDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+
 class AnthropicProvider(Provider):
-    """Claude, for planning that a small local model cannot do reliably."""
+    """Claude, for planning and writing that a small local model cannot do reliably."""
 
     name = "anthropic"
     local = False
     capabilities = (Capability.TEXT, Capability.VISION)
 
-    def __init__(self, api_key: Optional[str] = None, model: str = "claude-sonnet-5"):
+    def __init__(self, api_key: Optional[str] = None, model: str = ""):
         self.api_key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
-        self.model = model
+        self.model = model or os.getenv("JARVIS_CLAUDE_MODEL", "") or DEFAULT_CLAUDE_MODEL
+        #: low | medium | high | xhigh | max. Medium keeps voice-driven planning
+        #: quick; long documents ask for "high" per call.
+        self.effort = os.getenv("JARVIS_CLAUDE_EFFORT", "") or "medium"
+        self.fallbacks = os.getenv("JARVIS_CLAUDE_FALLBACKS", "1") != "0"
         self._client = None
 
     def _get_client(self):
@@ -348,42 +363,74 @@ class AnthropicProvider(Provider):
         self.detail = f"key present, model {self.model}"
         return Status.AVAILABLE
 
-    async def complete(
-        self,
-        messages: List[Message],
-        tools: Optional[List[Dict[str, Any]]] = None,
-        max_tokens: int = 2048,
-        temperature: float = 0.3,
-    ) -> Completion:
-        import time
-
-        started = time.perf_counter()
-
+    def _request(self, messages: List[Message], max_tokens: int, effort: Optional[str]) -> Dict[str, Any]:
         system = "\n\n".join(m.content for m in messages if m.role == "system")
         turns = [
             {"role": m.role, "content": m.content}
             for m in messages
             if m.role in ("user", "assistant")
         ]
-
+        # No temperature: current Claude models reject sampling parameters
+        # with a 400. Effort is the control instead.
         kwargs: Dict[str, Any] = {
             "model": self.model,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
+            "max_tokens": max(int(max_tokens or 0), MIN_CLAUDE_MAX_TOKENS),
+            "output_config": {"effort": effort or self.effort},
             "messages": turns or [{"role": "user", "content": "continue"}],
+            "betas": [],
         }
         if system:
             kwargs["system"] = system
+        if self.fallbacks:
+            kwargs["betas"] = [CLAUDE_FALLBACK_BETA]
+            kwargs["fallbacks"] = "default"
+        return kwargs
 
-        response = await self._get_client().messages.create(**kwargs)
+    async def _stream(self, kwargs: Dict[str, Any]):
+        async with self._get_client().beta.messages.stream(**kwargs) as stream:
+            return await stream.get_final_message()
+
+    async def complete(
+        self,
+        messages: List[Message],
+        tools: Optional[List[Dict[str, Any]]] = None,
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+        effort: Optional[str] = None,
+    ) -> Completion:
+        import time
+
+        import anthropic
+
+        started = time.perf_counter()
+        kwargs = self._request(messages, max_tokens, effort)
+        try:
+            response = await self._stream(kwargs)
+        except anthropic.BadRequestError as e:
+            # Untested against his account when written (no key yet): if the
+            # fallback option itself is what was refused, ask once without it.
+            if "fallback" not in str(e).lower() or "fallbacks" not in kwargs:
+                raise
+            logger.warning("Claude refused the fallback option; retrying without it")
+            kwargs.pop("fallbacks")
+            kwargs["betas"] = []
+            response = await self._stream(kwargs)
+
+        if response.stop_reason == "refusal":
+            details = getattr(response, "stop_details", None)
+            raise ModelUnavailable(
+                f"Claude declined this request ({getattr(details, 'category', None) or 'no category given'})"
+            )
         text = "".join(
             block.text for block in response.content if getattr(block, "type", "") == "text"
         )
+        if response.stop_reason == "max_tokens":
+            logger.warning(f"Claude hit max_tokens ({kwargs['max_tokens']}); the answer may be cut short")
 
         return Completion(
             text=text,
             provider=self.name,
-            model=self.model,
+            model=getattr(response, "model", None) or self.model,
             tier=Tier.DEEP,
             latency_ms=(time.perf_counter() - started) * 1000,
             tokens_in=response.usage.input_tokens,

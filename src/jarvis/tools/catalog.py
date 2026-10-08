@@ -97,6 +97,9 @@ def all_tools(
     tools += system_tools()
     tools.append(SummarizeTool(llm=llm, perception=perception))
     tools.append(AnswerTool(llm=llm))
+    from .make_document import MakeDocumentTool
+
+    tools.append(MakeDocumentTool(llm=llm))
     from .music import PlayMusicTool
 
     from .ask_ai import AskAITool
@@ -107,7 +110,10 @@ def all_tools(
 
     # Music never needs the automation browser: it opens his default browser.
     tools.append(PlayMusicTool())
-    tools += [AskAITool(), RunMacroTool(), WhatsAppDesktopSendTool(), WebSearchTool(), DeviceControlTool()]
+    from .whatsapp_file import WhatsAppDesktopSendFileTool
+
+    tools += [AskAITool(), RunMacroTool(), WhatsAppDesktopSendTool(), WhatsAppDesktopSendFileTool(),
+              WebSearchTool(), DeviceControlTool()]
     if include_browser:
         # App skills ride on the same browser session.
         tools += browser_tools(browser_session) + app_tools(browser_session)

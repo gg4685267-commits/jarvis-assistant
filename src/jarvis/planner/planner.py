@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -369,6 +370,41 @@ def _translate_invented_tool(tool: str, raw: Dict[str, Any]) -> tuple:
     return fixed[0], {**raw, "tool": fixed[0], "args": fixed[1]}
 
 
+#: "send it to rahul on whatsapp", "rahul ko bhej do" - who the user named.
+_SEND_TO = (
+    re.compile(r"\bto (?:my )?(?P<name>[a-z][a-z .']{0,30}?)(?: on whatsapp| via whatsapp| on wa| please)?$"),
+    re.compile(r"\bto (?:my )?(?P<name>[a-z][a-z .']{0,30}?) (?:on|via) (?:whatsapp|wa)\b"),
+    re.compile(r"\b(?P<name>[a-z][a-z']{1,20}) ko (?:bhej|send|share)"),
+)
+
+
+def _ground_send_file(args: Dict[str, Any], request: str, log: Any) -> Dict[str, Any]:
+    """Pull a file send back to what the user actually said.
+
+    Measured 2026-10-08 with the 4B planner: for "send the word file i just
+    made to rahul on whatsapp" it planned recipient "+919876543210" (an
+    invented number) and file "C:\\Users\\John\\Documents\\my_report.docx"
+    (an invented path). Neither would have sent anything - the tool refuses
+    unknown contacts and missing files - but the task failed. Only values the
+    request does not contain are replaced, and only with the request's words.
+    """
+    spoken = " ".join(str(request or "").lower().split())
+    fixed = dict(args)
+    recipient = str(args.get("recipient") or "").lower().strip()
+    if not recipient or recipient not in spoken:
+        for pattern in _SEND_TO:
+            m = pattern.search(spoken)
+            if m:
+                fixed["recipient"] = m.group("name").strip()
+                break
+    wanted = str(args.get("file") or "")
+    if "{{" not in wanted and not Path(wanted).is_file() and wanted.lower() not in spoken:
+        fixed["file"] = spoken  # the user's own description of the file
+    if fixed != args:
+        log.info(f"grounded whatsapp_desktop_send_file args in the request: {fixed}")
+    return fixed
+
+
 class Planner:
     """Builds plans with the LLM, validated against the registry."""
 
@@ -558,6 +594,8 @@ class Planner:
         paths with no sizes in them. The request plainly asks for an ordering,
         so the ordering is supplied rather than hoped for.
         """
+        if tool == "whatsapp_desktop_send_file":
+            return _ground_send_file(args, request, self.logger)
         if tool != "search_files" or args.get("sort_by"):
             return args
 

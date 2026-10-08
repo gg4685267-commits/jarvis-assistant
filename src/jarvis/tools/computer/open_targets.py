@@ -242,6 +242,8 @@ def newest_file(folder: Path, extensions: Tuple[str, ...]) -> Optional[Path]:
                 continue
             if e.name.lower().endswith((".crdownload", ".part", ".tmp")):
                 continue  # still downloading
+            if e.name.lower().endswith((".lnk", ".url", ".ini")):
+                continue  # shortcuts and folder settings are not documents
             if extensions and not e.name.lower().endswith(extensions):
                 continue
             mtime = e.stat().st_mtime
@@ -296,3 +298,55 @@ def understand(text: str, app_target: Callable[[str], Optional[str]]) -> Optiona
     if folder is not None:
         return OpenRequest("folder", str(folder), label=folder.name)
     return None
+
+
+# ---- "the Word file I just made" --------------------------------------------------
+
+#: Where files people just made usually are: Office saves to Documents, browsers
+#: to Downloads, and JARVIS's own documents go to Documents\JARVIS.
+_RECENT_FOLDERS = ("documents", "desktop", "downloads")
+_KIND_WORDS = re.compile(r"\b(" + "|".join(sorted(KINDS, key=len, reverse=True)) + r")s?\b")
+
+
+_FILE_NAME = re.compile(r"[^\\/]+\.[A-Za-z0-9]{2,5}$")
+
+
+def find_recent_file(description: str) -> Optional[Path]:
+    """An existing path, a file named in the description, or the newest file
+    of the kind the words describe - else None, never a guess.
+
+    "the word file i just created" -> newest .docx in Documents, Desktop,
+    Downloads (and Documents\\JARVIS). "report.docx" -> a file with exactly
+    that name there. Words naming no kind of file ("send it") find nothing:
+    this feeds a send, and sending the wrong file cannot be taken back.
+    """
+    text = (description or "").strip().strip('"')
+    if text and Path(text).expanduser().is_file():
+        return Path(text).expanduser()
+    folders = [f for f in (known_folder(n) for n in _RECENT_FOLDERS) if f]
+    docs = known_folder("documents")
+    if docs and (docs / "JARVIS").is_dir():
+        folders.append(docs / "JARVIS")
+
+    named = _FILE_NAME.search(text)
+    if named:
+        wanted = named.group(0).lower()
+        for folder in folders:
+            candidate = next((p for p in folder.iterdir() if p.name.lower() == wanted), None) \
+                if folder.is_dir() else None
+            if candidate is not None and candidate.is_file():
+                return candidate
+        return None
+
+    found = _KIND_WORDS.search(text.lower())
+    if not found:
+        return None
+    extensions = KINDS[found.group(1)]
+    best: Optional[Tuple[float, Path]] = None
+    for folder in folders:
+        newest = newest_file(folder, extensions)
+        if newest is not None:
+            mtime = newest.stat().st_mtime
+            if best is None or mtime > best[0]:
+                best = (mtime, newest)
+    return best[1] if best else None
