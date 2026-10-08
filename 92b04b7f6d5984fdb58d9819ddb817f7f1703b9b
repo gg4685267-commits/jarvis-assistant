@@ -1,0 +1,8 @@
+This commit also contains two bug fixes (their own commits failed on PowerShell quoting):
+1. planner.py + tests/test_planner.py: Planner.echoes_the_example - refuse the system prompt's
+   worked example (PDFs in Downloads, "which is biggest") when the request mentions none of
+   its words; JARVIS asks to rephrase. Seen live 2026-10-06 ("cut all the youtube chrome to chrome").
+2. main.py + voice/commands.py + tests/test_typed_commands.py: typed commands go through
+   VoiceCommandRouter first (_instant_answer), so time/date/status/stop are instant when typed
+   (time 83 ms, was 7-35 s); "what is the time/date" match, end-anchored.
+Full suite 2865 passed.
