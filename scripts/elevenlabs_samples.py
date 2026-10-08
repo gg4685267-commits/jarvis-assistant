@@ -64,7 +64,12 @@ def say(http: httpx.Client, voice_id: str, name: str, line: str) -> None:
     r = http.post(
         f"/text-to-speech/{voice_id}",
         params={"output_format": f"pcm_{elevenlabs_tts.SAMPLE_RATE}"},
-        json={"text": line, "model_id": elevenlabs_tts.DEFAULT_MODEL},
+        json={
+            "text": line,
+            "model_id": elevenlabs_tts.DEFAULT_MODEL,
+            "voice_settings": elevenlabs_tts.VOICE_SETTINGS,
+            "language_code": elevenlabs_tts.language_of(line),
+        },
     )
     if r.status_code != 200:
         print(f"  {name}: failed ({r.status_code} {r.text[:120]})")

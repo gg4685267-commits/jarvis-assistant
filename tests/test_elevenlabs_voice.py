@@ -71,8 +71,43 @@ def test_request_shape_and_wav_output():
     assert seen["key"] == KEY
     assert seen["body"]["model_id"] == "eleven_flash_v2_5"
     assert seen["body"]["text"] == "Good evening, sir."
+    assert seen["body"]["language_code"] == "en"
+    assert seen["body"]["voice_settings"]["use_speaker_boost"] is True
     samples, rate = decode_wav(audio)
     assert rate == 24000 and len(samples) == 2400
+
+
+@pytest.mark.parametrize(
+    "text, code",
+    [
+        ("Haan sir, kal subah nau baje aapka exam hai.", "hi"),
+        ("Rahul ko message bhejo ki main late ho jaunga.", "hi"),
+        ("जी सर, सारे सिस्टम ठीक चल रहे हैं।", "hi"),
+        ("Good evening, sir. All systems are online.", "en"),
+        ("The main reason to open Chrome is the news.", "en"),  # one shared word is not Hindi
+        ("Open YouTube and play Arijit Singh songs.", "en"),
+        ("", "en"),
+    ],
+)
+def test_each_sentence_is_tagged_with_its_language(text, code):
+    assert elevenlabs_tts.language_of(text) == code
+
+
+def test_model_without_language_support_gets_no_language_code():
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, content=PCM)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    tts = ElevenLabsTextToSpeech(KEY, model="eleven_multilingual_v2", client=client)
+    run(tts.synthesize("Haan sir, kal exam hai."))
+    assert "language_code" not in bodies[0]
+
+
+def test_default_voice_is_daniel():
+    assert elevenlabs_tts.DEFAULT_VOICE_ID == "onwK4e9ZLuTAKqWW03F9"
 
 
 def test_odd_byte_count_is_trimmed_to_whole_samples():

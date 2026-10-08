@@ -6,7 +6,7 @@ JARVIS_TTS=elevenlabs and needs ELEVENLABS_API_KEY in `.env`. The key starts
 with `sk_`; the 64-hex value on the ElevenLabs keys page is the key *ID*, which
 the API rejects, so it is refused here before any request is made.
 
-    JARVIS_ELEVENLABS_VOICE   voice_id to speak with (default: premade "George")
+    JARVIS_ELEVENLABS_VOICE   voice_id to speak with (default: premade "Daniel")
     JARVIS_ELEVENLABS_MODEL   default eleven_flash_v2_5, the low-latency model
 
 Text is sent to ElevenLabs, so it leaves the laptop. Only spoken replies go;
@@ -23,28 +23,63 @@ dead connection does not add a timeout to every sentence:
 
 Audio is requested as raw 16-bit PCM and wrapped as WAV, so the player needs no
 MP3 decoder. `stream(text)` yields one WAV per sentence, like Kokoro.
+
+**Clear in three languages.** Each sentence is tagged with its language (`hi`
+for Devanagari and for romanised Hinglish, else `en`), so Flash reads "kal
+subah nau baje" as Hindi rather than spelling it out in English. Chosen by
+ear on 2026-10-08: Daniel on Flash v2.5 with these settings, ~0.5 s to first
+audio, over Multilingual v2 at ~1.2 s.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from typing import Any, AsyncIterator, Optional
 
 import httpx
 
-from .kokoro_tts import MAX_CHARS, split_sentences
+from .kokoro_tts import MAX_CHARS, is_hindi, split_sentences
 
 logger = logging.getLogger("jarvis.speech.elevenlabs")
 
 API_URL = "https://api.elevenlabs.io/v1"
 DEFAULT_MODEL = "eleven_flash_v2_5"
-#: Premade "George": a warm, mature British male. A stand-in until the user
-#: picks from played samples (scripts/elevenlabs_samples.py).
-DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"
+#: Premade "Daniel": steady, formal British male. The user's pick from played
+#: samples (scripts/elevenlabs_samples.py); free-plan accounts can use it.
+DEFAULT_VOICE_ID = "onwK4e9ZLuTAKqWW03F9"
 SAMPLE_RATE = 24000
 RETRY_AFTER_S = 60.0
+
+#: Steady, close to the voice, a touch slower than default: clarity over drama.
+VOICE_SETTINGS = {
+    "stability": 0.6,
+    "similarity_boost": 0.85,
+    "style": 0.0,
+    "use_speaker_boost": True,
+    "speed": 0.95,
+}
+
+#: Romanised Hindi words that are not also everyday English words.
+_HINGLISH = frozenset(
+    "hai hain ho hoga hogi haan nahi nahin kya kaise kyun kyon ko ki ka ke mein "
+    "aap aapka aapki aapko tum tumhara mera meri mere karo kar karna karta karte "
+    "raha rahi rahe doon dun bhejo kal aaj abhi ji acha accha achha theek thik "
+    "chalo bhai yaar baje subah shaam raat wala wali bhi toh laga lagao kholo "
+    "batao bolo dekho sab sabhi kuch koi gaya gayi diya liya".split()
+)
+_WORD = re.compile(r"[a-z]+")
+
+
+def language_of(text: str) -> str:
+    """'hi' for Devanagari or romanised Hinglish, else 'en'."""
+    if is_hindi(text):
+        return "hi"
+    words = _WORD.findall((text or "").lower())
+    hindi = sum(1 for w in words if w in _HINGLISH)
+    return "hi" if hindi >= 2 and hindi >= 0.2 * len(words) else "en"
 #: First audio is what the listener waits for; past this, Kokoro is faster.
 TIMEOUT_S = 6.0
 
@@ -100,17 +135,19 @@ class ElevenLabsTextToSpeech:
             f"{API_URL}/text-to-speech/{self.voice_id}",
             params={"output_format": f"pcm_{SAMPLE_RATE}"},
             headers={"xi-api-key": self._key, "accept": "audio/pcm"},
-            json={
-                "text": text,
-                "model_id": self.model,
-                # Steady and unhurried: a butler, not a newsreader.
-                "voice_settings": {"stability": 0.6, "similarity_boost": 0.8, "style": 0.0, "speed": 1.0},
-            },
+            json=self._body(text),
         )
         response.raise_for_status()
         if not response.content:
             raise ValueError("ElevenLabs returned no audio")
         return pcm_to_wav(response.content, SAMPLE_RATE)
+
+    def _body(self, text: str) -> dict:
+        body = {"text": text, "model_id": self.model, "voice_settings": VOICE_SETTINGS}
+        # Sent to the v2.5 models only: the ones tested with it, by ear.
+        if "v2_5" in self.model:
+            body["language_code"] = language_of(text)
+        return body
 
     def _pause_for(self, error: Exception) -> None:
         if isinstance(error, httpx.HTTPStatusError):
