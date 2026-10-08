@@ -109,8 +109,10 @@ CONTROL_PATTERNS: Tuple[Tuple[VoiceIntent, re.Pattern], ...] = (
     (VoiceIntent.SONG_LISTEN_OFF, re.compile(r"\b(stop|disable|turn off|quit) (listening for|detecting|recogni[sz]ing) (songs?|singing|music)\b|\bstop song (detection|listening|recognition)\b")),
     (VoiceIntent.SONG_LISTEN_ON, re.compile(r"\b(start|enable|turn on|resume) (listening for|detecting|recogni[sz]ing) (songs?|singing|music)\b")),
     (VoiceIntent.IDENTIFY_SONG, re.compile(r"\b(what|which)( song| track| gaana)( is)? (this|that|playing)\b|\bwhat'?s this song\b|\b(find|identify|name|recogni[sz]e|shazam) (this|that|the) (song|track|tune)\b|\bye (kaun ?sa|konsa) (gaana|song) hai\b")),
-    (VoiceIntent.TIME, re.compile(r"\b(what'?s? the time|what time is it|time is it|tell me the time)\b")),
-    (VoiceIntent.DATE, re.compile(r"\b(what'?s? (the )?date|what day is it|today'?s date)\b")),
+    # "what is the ..." is anchored at the end: typed text says it in full, and
+    # "what is the date of my exam" is a question about another day.
+    (VoiceIntent.TIME, re.compile(r"\b(what'?s? the time|what time is it|time is it|tell me the time)\b|\bwhat is the time( now)?\??$")),
+    (VoiceIntent.DATE, re.compile(r"\b(what'?s? (the )?date|what day is it|today'?s date)\b|\bwhat is (the )?date( today)?\??$")),
     (VoiceIntent.PAUSE_PERCEPTION, re.compile(r"\b(pause|stop|disable|turn off) (the )?(perception|screen watching|watching|monitoring)\b")),
     (VoiceIntent.RESUME_PERCEPTION, re.compile(r"\b(resume|start|enable|turn on) (the )?(perception|screen watching|watching|monitoring)\b")),
     (VoiceIntent.TASK_STATUS, re.compile(r"\b(show|what'?s?|check|how'?s) (the |my |your )?(current |active |that )?task|what are you (doing|working on)|task status\b")),

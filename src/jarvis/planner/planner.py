@@ -125,6 +125,17 @@ reference instead.
 JSON only:
 {"intent":"what the user wants","steps":[{"intent":"...","tool":"...","args":{},"expectation":"..."}]}"""
 
+#: The worked example above, as the planner would hand it back. Seen live
+#: 2026-10-06: the voice heard "cut all the youtube chrome to chrome", nothing
+#: matched it, and the 4B model returned the example itself - list the PDFs in
+#: Downloads, ask which is biggest - which ran cleanly and reported success.
+EXAMPLE_TOOLS = ("search_files", "answer")
+EXAMPLE_QUESTION = "which of these is biggest?"
+#: A request using none of these words cannot have meant the example's plan.
+EXAMPLE_WORDS = frozenset(
+    {"pdf", "pdfs", "file", "files", "biggest", "largest", "big", "large", "size"}
+)
+
 
 class PlanError(Exception):
     """Raised when a usable plan cannot be produced."""
@@ -390,7 +401,27 @@ class Planner:
                 # worse than an incomplete plan, so keep what we had.
                 self.logger.warning(f"repair attempt failed, keeping first plan: {e}")
 
+        if self.echoes_the_example(request, steps):
+            self.logger.info(f"plan is the prompt's own example; not running it for {request!r}")
+            raise PlanError(
+                "I did not understand that - nothing I can do matches it. "
+                "Could you say it another way?"
+            )
         return intent, steps
+
+    def echoes_the_example(self, request: str, steps: List[Step]) -> bool:
+        """The plan is the prompt's worked example, for a request that never asked for it.
+
+        A small model that cannot map a request onto any tool copies the one
+        plan it was shown. Running it does something unrelated and reports
+        success, so the honest answer is to ask the user to rephrase.
+        """
+        if tuple(step.tool for step in steps) != EXAMPLE_TOOLS:
+            return False
+        question = str(steps[1].args.get("question", "")).strip().lower()
+        if question != EXAMPLE_QUESTION:
+            return False
+        return not (set(normalise_request(request).split()) & EXAMPLE_WORDS)
 
     def _build_steps(self, payload: Dict[str, Any]) -> tuple[str, List[Step]]:
         intent = str(payload.get("intent") or "").strip()

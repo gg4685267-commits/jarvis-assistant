@@ -425,3 +425,61 @@ def test_the_catalog_shows_the_sort_hint_the_model_needs():
 
     assert "sort_by" in line
     assert "size" in line
+
+
+# ---- the prompt's own example, echoed back ---------------------------------
+#
+# Seen live 2026-10-06: the voice heard "cut all the youtube chrome to chrome",
+# nothing matched it, and the 4B planner returned the worked example from its
+# own system prompt - list the PDFs in Downloads, ask which is biggest - which
+# ran cleanly and reported success.
+
+
+class AnswerLike(Tool):
+    name = "answer"
+    description = "Answer a question."
+    risk = RiskLevel.SAFE
+    category = "test"
+    read_only = True
+    parameters = {
+        "type": "object",
+        "properties": {"question": {"type": "string"}, "context": {}},
+        "required": ["question"],
+    }
+
+    async def run(self, args, ctx):
+        return ToolResult.success(self.name)
+
+
+@pytest.fixture
+def echo_registry():
+    registry = ToolRegistry()
+    registry.register_all([SearchLike(), AnswerLike()])
+    return registry
+
+
+ECHOED_EXAMPLE = plan_json([
+    {"intent": "find the pdfs", "tool": "search_files",
+     "args": {"directory": "C:/Users/Gautam Garg/Downloads", "pattern": "*.pdf"},
+     "expectation": "pdfs listed"},
+    {"intent": "pick the biggest", "tool": "answer",
+     "args": {"question": "which of these is biggest?", "context": "{{step1.output}}"},
+     "expectation": "answered"},
+])
+
+
+@pytest.mark.asyncio
+async def test_the_prompt_example_echoed_for_an_unrelated_request_is_rejected(echo_registry):
+    with pytest.raises(PlanError, match="did not understand"):
+        await Planner(StubLLM(ECHOED_EXAMPLE), echo_registry).plan(
+            "cut all the youtube chrome to chrome"
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_same_plan_is_kept_when_the_request_asks_for_it(echo_registry):
+    _, steps = await Planner(StubLLM(ECHOED_EXAMPLE), echo_registry).plan(
+        "which pdf in my downloads is the biggest"
+    )
+
+    assert [s.tool for s in steps] == ["search_files", "answer"]

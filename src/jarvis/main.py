@@ -1083,9 +1083,38 @@ class JARVIS:
         self._busy = True
         try:
             self.logger.info(f"User (typed): {text}")
+            instant = await self._instant_answer(text)
+            if instant is not None:
+                return instant
             return await self._respond_to(text) or ""
         finally:
             self._busy = False
+
+    async def _instant_answer(self, text: str) -> str | None:
+        """What the voice router answers locally - the time, task status,
+        stop - answered the same way when typed.
+
+        Seen 2026-10-08: typed "what time is it" took 7-35 s through the
+        planner, while the spoken one never reached a model. Anything that is
+        not instant returns None and takes the usual path.
+        """
+        from .voice.commands import RouteKind
+
+        router = getattr(self.voice_loop, "router", None)
+        if router is None:
+            return None
+        route = router.route(text)
+        if route.kind is RouteKind.SPOKEN_REPLY:
+            return route.reply
+        if route.kind is RouteKind.CONTROL:
+            handler = router.handler_for(route.intent)
+            if handler is None:
+                return None
+            result = handler(route)
+            if asyncio.iscoroutine(result):
+                result = await result
+            return str(result) if result else None
+        return None
 
     def _on_hotkey_pressed(self) -> None:
         """Hotkey callback. Runs on pynput's listener thread, not the event loop."""
