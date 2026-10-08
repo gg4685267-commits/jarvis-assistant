@@ -42,6 +42,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..fastpath.latency import LatencyTracker
 from .commands import RouteKind, VoiceCommandRouter, VoiceIntent, VoiceRoute
+from .eager import EagerTranscriber
 from .player import AudioPlayer, PlaybackResult
 from .vad import FRAME_SAMPLES, SAMPLE_RATE, SpeechSegmenter, StreamingVAD, VadConfig
 
@@ -132,6 +133,8 @@ class SoundDeviceMicrophone:
         self.vad_config = vad_config or VadConfig()
         self.logger = logger
         self._stop_monitor = False
+        #: An EagerTranscriber, when set: transcribes during the closing silence.
+        self.eager: Any = None
 
     @classmethod
     def build(cls, vad_config: Optional[VadConfig] = None) -> Optional["SoundDeviceMicrophone"]:
@@ -153,7 +156,17 @@ class SoundDeviceMicrophone:
             return None
 
     async def record_utterance(self, max_seconds: float = 30.0) -> Any:
-        audio = await self.capture.record_until_silence(max_duration_seconds=int(max_seconds))
+        eager = self.eager
+        if eager is None:
+            audio = await self.capture.record_until_silence(max_duration_seconds=int(max_seconds))
+        else:
+            eager.forget()
+            eager.bind(asyncio.get_running_loop())
+            audio = await self.capture.record_until_silence(
+                max_duration_seconds=int(max_seconds),
+                on_pause=eager.start,
+                on_resume=eager.cancel,
+            )
         return audio if audio is not None and len(audio) else None
 
     async def wait_for_speech(self, timeout_seconds: float) -> bool:
@@ -811,4 +824,7 @@ class VoiceLoop:
             "instant_turns": sum(1 for t in answered if t.instant),
             "barge_ins": self.barge_ins,
             "errors": self.errors,
+            "early_transcription": (
+                self.transcriber.stats() if isinstance(self.transcriber, EagerTranscriber) else None
+            ),
         }

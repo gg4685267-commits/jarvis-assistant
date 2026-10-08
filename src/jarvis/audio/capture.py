@@ -14,6 +14,11 @@ logger = logging.getLogger(__name__)
 VAD_SAMPLE_RATE = 16000
 VAD_CHUNK_SAMPLES = 512
 
+#: Silence after speech before `on_pause` fires. Shorter than a pause between
+#: words is wasted GPU work; it must stay well under the end-of-speech silence
+#: (700 ms) so a transcription started here finishes before the recording does.
+PAUSE_HINT_MS = 200
+
 
 class AudioCapture:
     """Microphone capture that records until the speaker goes quiet."""
@@ -42,20 +47,31 @@ class AudioCapture:
         self,
         max_duration_seconds: int = 30,
         on_chunk: Optional[Callable[[np.ndarray], None]] = None,
+        on_pause: Optional[Callable[[np.ndarray], None]] = None,
+        on_resume: Optional[Callable[[], None]] = None,
     ) -> np.ndarray:
-        """Record until the speaker stops talking. Runs off the event loop thread."""
+        """Record until the speaker stops talking. Runs off the event loop thread.
+
+        `on_pause(audio_so_far)` fires once PAUSE_HINT_MS into a silence that
+        may be the end of the utterance; `on_resume()` fires if speech comes
+        back after it. Both run on the recording thread and must not block.
+        """
         return await asyncio.get_running_loop().run_in_executor(
-            None, self._record_blocking, max_duration_seconds, on_chunk
+            None, self._record_blocking, max_duration_seconds, on_chunk, on_pause, on_resume
         )
 
     def _record_blocking(
         self,
         max_duration_seconds: int,
         on_chunk: Optional[Callable[[np.ndarray], None]],
+        on_pause: Optional[Callable[[np.ndarray], None]] = None,
+        on_resume: Optional[Callable[[], None]] = None,
     ) -> np.ndarray:
         frames: list[np.ndarray] = []
         silence_chunks = 0
         speech_started = False
+        paused = False
+        pause_limit = max(1, int(PAUSE_HINT_MS / self._chunk_ms))
 
         silence_limit = max(1, int(self.silence_duration_ms / self._chunk_ms))
         start_limit = max(1, int(self.start_timeout_ms / self._chunk_ms))
@@ -94,6 +110,9 @@ class AudioCapture:
                     if is_speech:
                         speech_started = True
                         silence_chunks = 0
+                        if paused:
+                            paused = False
+                            self._hook(on_resume)
                         continue
 
                     silence_chunks += 1
@@ -104,6 +123,10 @@ class AudioCapture:
                             self.logger.info("No speech detected")
                             return np.array([], dtype=np.float32)
                         continue
+
+                    if on_pause and not paused and silence_chunks == pause_limit:
+                        paused = True
+                        self._hook(on_pause, np.concatenate(frames))
 
                     # Trailing silence after real speech means they're done.
                     if silence_chunks >= silence_limit:
@@ -119,6 +142,15 @@ class AudioCapture:
         audio = np.concatenate(frames)
         self.logger.info(f"Captured {len(audio) / self.sample_rate:.1f}s")
         return audio
+
+    def _hook(self, hook: Optional[Callable], *args) -> None:
+        """A failing hook must never cost the recording."""
+        if hook is None:
+            return
+        try:
+            hook(*args)
+        except Exception as e:
+            self.logger.debug(f"capture hook failed: {e}")
 
     async def test_device(self) -> bool:
         """Verify a usable input device exists."""

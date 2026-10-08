@@ -609,6 +609,16 @@ class JARVIS:
         except Exception as e:
             self.logger.debug(f"local wake transcriber unavailable: {e}")
 
+        # One model serves wake and command on the GPU, so it can start on
+        # the command during the closing silence: see voice/eager.py.
+        eager = None
+        if mic is not None and local is not None and local is self.stt:
+            from .voice.eager import EagerTranscriber
+
+            eager = EagerTranscriber(self.stt, max_tail_samples=16 * (vad.silence_ms + 100))
+            mic.eager = eager
+            local = eager
+
         wake = WakeWordDetector(
             WakeConfig(
                 words=tuple(
@@ -639,7 +649,7 @@ class JARVIS:
 
         loop = VoiceLoop(
             mic=mic,
-            transcriber=self.stt,
+            transcriber=eager or self.stt,
             tts=self.tts,
             player=self.player,
             wake=wake,
