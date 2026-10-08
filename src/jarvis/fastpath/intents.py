@@ -380,6 +380,14 @@ _GO_TO_RE = re.compile(r"^(?:go to|visit|navigate to|browse to) (?P<target>.+)$"
 
 _OPEN_VERB_RE = re.compile(r"^(?:open|launch|start|run) (?P<target>.+)$")
 
+#: "open file explorer and go to downloads" - two clauses, but one job: open a
+#: folder. Before this it went to the planner, which failed (2026-10-08).
+_EXPLORER_GO_RE = re.compile(
+    r"^(?:open |launch )?(?:file explorer|explorer|file manager|my files|files|this pc) "
+    r"(?:and )?(?:then )?(?:go to|open|show(?: me)?|navigate to|jao) "
+    r"(?:the |my )?(?P<folder>[a-z0-9 ._-]+?)(?: folder)?$"
+)
+
 
 def _known_app(name: str) -> bool:
     """Whether `name` resolves to something in the known-app table."""
@@ -690,6 +698,9 @@ class IntentClassifier:
 
     @staticmethod
     def _match_open_verb(text: str) -> Optional[Tuple[Intent, float, Dict[str, str]]]:
+        explorer = _EXPLORER_GO_RE.match(text)
+        if explorer:
+            return Intent.OPEN_APP, 0.85, {"app": f"{explorer.group('folder')} folder"}
         found = _OPEN_VERB_RE.match(text)
         if not found:
             return None

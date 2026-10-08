@@ -39,6 +39,43 @@ def active_window_title() -> Optional[str]:
         return None
 
 
+def active_window_process() -> Optional[str]:
+    """Executable name of the program that owns the window in front."""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+
+        import psutil
+
+        hwnd = ctypes.windll.user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        pid = wt.DWORD()
+        ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return psutil.Process(pid.value).name()
+    except Exception:
+        return None
+
+
+def topmost_window(needle: str):
+    """The highest window in stacking order whose title contains `needle` -
+    after "open notepad", the one just opened, not an older Notepad holding
+    some other file. Typing needs this; `find_window` prefers the shortest
+    title, which can be exactly the wrong document."""
+    import pygetwindow
+
+    cleaned = (needle or "").strip().lower()
+    if not cleaned:
+        return None
+    try:
+        for window in pygetwindow.getAllWindows():  # EnumWindows order: top first
+            if cleaned in (window.title or "").lower() and getattr(window, "visible", True):
+                return window
+    except Exception:
+        return None
+    return None
+
+
 def find_window(needle: str):
     """Best matching window for a partial title, or None."""
     import pygetwindow

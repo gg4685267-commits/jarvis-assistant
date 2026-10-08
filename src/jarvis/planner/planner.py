@@ -331,6 +331,44 @@ CAPABILITY_HINTS: tuple = (
 )
 
 
+#: Tool names a small model invents for tools that exist under another name.
+#: Measured 2026-10-08: "open notepad and write buy milk" was planned with
+#: `write_file`, and the whole plan was refused.
+_TYPING_INVENTIONS = frozenset({
+    "write_file", "write_text", "write", "type", "input_text", "enter_text",
+    "keyboard_type", "type_into", "insert_text",
+})
+_OPENING_INVENTIONS = frozenset({
+    "open_app", "launch_app", "launch_application", "start_app", "open", "launch",
+})
+
+
+def _translate_invented_tool(tool: str, raw: Dict[str, Any]) -> tuple:
+    """Map an invented tool to the real one, only where the arguments make the
+    meaning unambiguous; otherwise return it unchanged, to be refused."""
+    args = raw.get("args") if isinstance(raw.get("args"), dict) else {}
+    name = tool.lower()
+    if name in _TYPING_INVENTIONS:
+        text = args.get("text") or args.get("content") or args.get("value")
+        path = args.get("path") or args.get("file") or args.get("filename") or args.get("file_path")
+        if path and name == "write_file":
+            fixed = ("create_file", {"path": path, "content": str(text or "")})
+        elif text and not path:
+            window = args.get("window") or args.get("app") or args.get("application")
+            fixed = ("type_text", {"text": str(text), **({"window": str(window)} if window else {})})
+        else:
+            return tool, raw
+    elif name in _OPENING_INVENTIONS:
+        app = args.get("name") or args.get("app") or args.get("application")
+        if not app:
+            return tool, raw
+        fixed = ("open_application", {"name": str(app)})
+    else:
+        return tool, raw
+    logger.info(f"planner invented {tool!r}; using {fixed[0]!r}")
+    return fixed[0], {**raw, "tool": fixed[0], "args": fixed[1]}
+
+
 class Planner:
     """Builds plans with the LLM, validated against the registry."""
 
@@ -446,6 +484,8 @@ class Planner:
             tool = str(raw.get("tool") or "").strip().rstrip("()").strip()
             if not tool:
                 raise PlanError(f"step {index + 1} names no tool")
+            if self.registry.get_tool(tool) is None:
+                tool, raw = _translate_invented_tool(tool, raw)
             if self.registry.get_tool(tool) is None:
                 raise PlanError(
                     f"step {index + 1} uses unknown tool {tool!r}. "

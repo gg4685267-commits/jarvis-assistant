@@ -25,16 +25,30 @@ def _pyautogui():
     return pyautogui
 
 
+#: Programs whose window turns typed text into commands. Typing into one by
+#: accident is the worst thing a keyboard tool can do, so it needs the window
+#: named explicitly.
+TERMINALS = frozenset({
+    "windowsterminal.exe", "openconsole.exe", "conhost.exe", "cmd.exe",
+    "powershell.exe", "pwsh.exe", "wt.exe", "mintty.exe", "bash.exe", "wsl.exe",
+})
+
+
 class TypeTextTool(Tool):
     name = "type_text"
     description = (
-        "Type text into whatever window currently has focus. Focus the intended "
-        "window first with focus_window."
+        "Type text with the keyboard into a window. Name the window ('Notepad', "
+        "'Word') so the text cannot land anywhere else; without a name it types "
+        "into the window in front, and never into a terminal."
     )
     parameters = {
         "type": "object",
         "properties": {
             "text": {"type": "string", "description": "Text to type"},
+            "window": {
+                "type": "string",
+                "description": "Title (or part of it) of the window to type into",
+            },
             "interval": {
                 "type": "number",
                 "description": "Seconds between keystrokes (default 0.01)",
@@ -48,11 +62,20 @@ class TypeTextTool(Tool):
     timeout_seconds = 60.0
 
     async def run(self, args: Dict[str, Any], ctx: ToolContext) -> ToolResult:
-        from .windows import active_window_title
+        from .windows import active_window_process, active_window_title
 
         text = str(args["text"])
         interval = float(args.get("interval", 0.01))
+        wanted = str(args.get("window") or "").strip()
+        if wanted and not ctx.dry_run:
+            await self._bring_forward(wanted)
         target = active_window_title() or "unknown window"
+        process = (active_window_process() or "").lower()
+        if not wanted and process in TERMINALS:
+            raise ToolError(
+                f"the window in front is a terminal ({target!r}); I will not type "
+                "into it unless it is named"
+            )
 
         if ctx.dry_run:
             return ToolResult.success(
@@ -71,6 +94,28 @@ class TypeTextTool(Tool):
             output={"typed": len(text)},
             observation=f"typed {len(text)} characters into {target!r}",
         )
+
+
+    @staticmethod
+    async def _bring_forward(wanted: str) -> None:
+        """Focus the named window and confirm it is in front, or type nothing."""
+        from .windows import active_window_title, topmost_window
+
+        if wanted.lower() in (active_window_title() or "").lower():
+            return  # already in front: the usual case right after opening it
+        window = topmost_window(wanted)
+        if window is None:
+            raise ToolError(f"no window titled like {wanted!r} to type into")
+        try:
+            if getattr(window, "isMinimized", False):
+                window.restore()
+            window.activate()
+        except Exception:
+            pass  # activation can raise even when it worked; the check decides
+        await asyncio.sleep(0.3)
+        front = active_window_title() or ""
+        if wanted.lower() not in front.lower():
+            raise ToolError(f"could not bring {wanted!r} to the front (in front: {front!r}); typed nothing")
 
 
 class PressKeysTool(Tool):

@@ -186,6 +186,68 @@ APPS: Dict[str, WebApp] = {
         content=("main",),
         notes="Comments and issues are public.",
     ),
+    # Google's apps (his priority group, 2026-10-08): pages to open, nothing
+    # more yet - so no composer or send selectors.
+    "google calendar": WebApp(
+        name="Google Calendar",
+        home="https://calendar.google.com/calendar/u/0/r",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
+    "google drive": WebApp(
+        name="Google Drive",
+        home="https://drive.google.com/drive/my-drive",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
+    "google docs": WebApp(
+        name="Google Docs",
+        home="https://docs.google.com/document/u/0/",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
+    "google sheets": WebApp(
+        name="Google Sheets",
+        home="https://docs.google.com/spreadsheets/u/0/",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
+    "google slides": WebApp(
+        name="Google Slides",
+        home="https://docs.google.com/presentation/u/0/",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
+    "google meet": WebApp(
+        name="Google Meet",
+        home="https://meet.google.com/",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
+    "google maps": WebApp(
+        name="Google Maps",
+        home="https://www.google.com/maps",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
+    "google classroom": WebApp(
+        name="Google Classroom",
+        home="https://classroom.google.com/",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
+    "google keep": WebApp(
+        name="Google Keep",
+        home="https://keep.google.com/",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
+    "youtube music": WebApp(
+        name="YouTube Music",
+        home="https://music.youtube.com/",
+        signed_out=("Sign in",),
+        publishes_publicly=False,
+    ),
 }
 
 #: Spoken names people actually use, mapped to catalogue keys.
@@ -197,6 +259,13 @@ ALIASES: Dict[str, str] = {
     "mail": "gmail", "email": "gmail", "google mail": "gmail",
     "yt": "youtube",
     "gh": "github",
+    "gcal": "google calendar", "calendar": "google calendar",
+    "gdrive": "google drive", "drive": "google drive", "my drive": "google drive",
+    "google doc": "google docs", "docs": "google docs",
+    "google sheet": "google sheets", "sheets": "google sheets",
+    "meet": "google meet", "maps": "google maps", "google map": "google maps",
+    "classroom": "google classroom", "keep": "google keep",
+    "yt music": "youtube music",
 }
 
 

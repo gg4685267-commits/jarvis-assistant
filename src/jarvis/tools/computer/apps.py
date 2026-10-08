@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from ...core.types import RiskLevel
 from ..base import Tool, ToolContext, ToolError, ToolResult
+from . import open_targets
 
 #: Friendly names mapped to what actually launches them.
 KNOWN_APPS: Dict[str, str] = {
@@ -46,6 +47,12 @@ KNOWN_APPS: Dict[str, str] = {
     "vs code": "code",
     "visual studio code": "code",
     "spotify": "spotify.exe",
+    # Two Teams are installed side by side: the Start Menu shortcut starts the
+    # retired "classic" Teams, which only shows an error window (2026-10-08).
+    # The new one is a Store app with a fixed package name.
+    "teams": r"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams",
+    "microsoft teams": r"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams",
+    "ms teams": r"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams",
     "discord": "discord.exe",
 }
 
@@ -80,14 +87,67 @@ def resolve_app(name: str) -> Optional[str]:
     if not cleaned:
         return None
     if cleaned in KNOWN_APPS:
-        return KNOWN_APPS[cleaned]
-    if shutil.which(cleaned):
-        return cleaned
-    for suffix in (".exe", ""):
+        known = KNOWN_APPS[cleaned]
+        # The full path, so a `code.CMD` launcher is recognised as a script.
+        if known.startswith(("ms-settings:", "shell:")):
+            return known
+        # Only a launcher script needs its full path, so `launch` can see it
+        # is a script; a program keeps its plain name.
+        found = shutil.which(known)
+        return found if found and found.lower().endswith((".cmd", ".bat")) else known
+    for suffix in ("", ".exe"):
         candidate = f"{cleaned}{suffix}"
-        if shutil.which(candidate):
-            return candidate
+        found = shutil.which(candidate)
+        if found:
+            return found if found.lower().endswith((".cmd", ".bat")) else candidate
     return None
+
+
+def launch_target(name: str) -> Optional[str]:
+    """Something launchable for an app name: a path, a .lnk, or None."""
+    target = resolve_app(name)
+    if target is None:
+        shortcut = find_start_menu_shortcut(name)
+        target = str(shortcut) if shortcut is not None else None
+    return target
+
+
+def launch(target: str, args: Sequence[str] = ()) -> None:
+    """Start `target` with `args`, the way its kind needs.
+
+    - `code.CMD` / `cursor.CMD` (editor command-line launchers) are scripts:
+      CreateProcess cannot start them directly, so they run under cmd.exe with
+      no console window. Measured 2026-10-08: "open vs code" and "open cursor"
+      both failed with "could not be launched (not found)".
+    - Shortcuts and ms-settings pages go through the shell.
+    - Anything else is a program. Programs known to the shell's App Paths but
+      not on PATH (chrome.exe, winword.exe) fall back to the shell too.
+    """
+    lowered = target.lower()
+    quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if lowered.startswith("shell:"):
+        subprocess.Popen(["explorer.exe", target], **quiet)
+        return
+    if lowered.endswith((".cmd", ".bat")):
+        subprocess.Popen(
+            ["cmd.exe", "/c", target, *args],
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            **quiet,
+        )
+        return
+    if lowered.endswith(".lnk") or lowered.startswith("ms-settings:"):
+        if args:
+            os.startfile(target, arguments=subprocess.list2cmdline(list(args)))  # noqa: S606
+        else:
+            os.startfile(target)  # noqa: S606 - resolved from a known list
+        return
+    try:
+        subprocess.Popen([target, *args], shell=False, **quiet)
+    except FileNotFoundError:
+        if args:
+            os.startfile(target, arguments=subprocess.list2cmdline(list(args)))  # noqa: S606
+        else:
+            os.startfile(target)  # noqa: S606
 
 
 def find_start_menu_shortcut(name: str) -> Optional[Path]:
@@ -237,6 +297,13 @@ class OpenApplicationTool(Tool):
                 ),
             )
 
+        try:
+            understood = open_targets.understand(name, launch_target)
+        except open_targets.NothingToOpen as e:
+            raise ToolError(str(e))
+        if understood is not None:
+            return await self._open_understood(understood)
+
         target = resolve_app(name)
         launched_via = "path"
 
@@ -263,16 +330,7 @@ class OpenApplicationTool(Tool):
             )
 
         try:
-            if target.endswith(".lnk") or target.startswith("ms-settings:"):
-                os.startfile(target)  # noqa: S606 - resolved from a known list
-            else:
-                command = [target] + (extra.split() if extra else [])
-                subprocess.Popen(
-                    command,
-                    shell=False,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+            launch(target, extra.split() if extra else ())
         except FileNotFoundError:
             raise ToolError(f"'{target}' could not be launched (not found)")
         except OSError as e:
@@ -285,6 +343,25 @@ class OpenApplicationTool(Tool):
             self.name,
             output={"app": name, "target": target},
             observation=f"launched {name} via {launched_via}",
+        )
+
+    async def _open_understood(self, request: "open_targets.OpenRequest") -> ToolResult:
+        try:
+            if request.kind == "folder":
+                launch("explorer.exe", [request.target])
+            elif request.kind == "file":
+                os.startfile(request.target)  # noqa: S606 - found on the user's disk
+            elif request.kind == "in_app":
+                launch(request.app, [request.target])
+            else:  # settings
+                launch(request.target)
+        except OSError as e:
+            raise ToolError(f"could not open {request.label}: {e}")
+        await asyncio.sleep(1.2)
+        return ToolResult.success(
+            self.name,
+            output={"opened": request.target, "kind": request.kind},
+            observation=f"opened {request.label}",
         )
 
     async def _open_store_app(self, name: str, app_id: str) -> ToolResult:
