@@ -63,9 +63,9 @@ def test_opens_the_chat_by_number_then_attaches_and_sends(tmp_path):
     assert "phone=919812345678" in log[0][1]
     actions = [entry for entry in log if entry[0] != "open"]
     assert actions == [
+        ("clip-file", str(doc)),  # verified on the clipboard before any key
         ("keys", (VK_CONTROL, VK_A)),
         ("keys", (VK_BACK,)),
-        ("clip-file", str(doc)),
         ("keys", (VK_CONTROL, VK_V)),
         ("keys", (VK_RETURN,)),
         ("clip-text", "user's text"),  # the user's clipboard is put back
@@ -181,3 +181,30 @@ def test_planner_grounds_invented_recipient_and_path_in_the_request():
                                 "make a pdf on photosynthesis and send it to rahul on whatsapp", log)
     assert chained == {"recipient": "rahul", "file": "{{step1.output}}"}  # references are kept
     assert _ground_send_file({"recipient": "x", "file": "notes"}, "notes ko rahul ko bhej do", log)["recipient"] == "rahul"
+
+
+def test_clipboard_that_cannot_be_set_means_no_key_is_pressed(tmp_path):
+    # 2026-10-08: the clipboard silently kept the user's API key, and Ctrl+V
+    # pasted it into a friend's box. A failed write must stop everything.
+    from jarvis.tools.clipboard_win import ClipboardError
+
+    tool, log, _ = make(tmp_path)
+
+    def broken(path):
+        raise ClipboardError("the clipboard did not take the file")
+
+    tool.put_file = broken
+    result = send(tool)
+    assert not result.ok and "nothing was pasted" in result.error
+    assert not any(entry[0] == "keys" for entry in log)
+    assert log[-1] == ("clip-text", "user's text")
+
+
+def test_dropfiles_payload_shape():
+    import struct
+
+    from jarvis.tools.clipboard_win import dropfiles
+
+    data = dropfiles([r"C:\a.pdf"])
+    assert struct.unpack("<IiiII", data[:20]) == (20, 0, 0, 0, 1)
+    assert data[20:].decode("utf-16-le") == "C:\\a.pdf\0\0"

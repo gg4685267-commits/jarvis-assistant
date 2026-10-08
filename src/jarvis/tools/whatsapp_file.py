@@ -7,8 +7,9 @@ contact's phone number, never by whichever chat happens to be open (on
 1. `whatsapp://send?phone=<number>&text=<marker>` opens that number's chat
    with a marker in the message box.
 2. The marker in the focused box proves the right chat has the keyboard.
-3. The marker is cleared, the file is put on the clipboard the way
-   Explorer's Copy does, and Ctrl+V attaches it: WhatsApp opens its preview.
+3. The file is put on the clipboard the way Explorer's Copy does, and
+   read back (clipboard_win); only then is the marker cleared and Ctrl+V
+   pressed, which attaches it: WhatsApp opens its preview.
 4. Enter sends. WhatsApp must still be in front before every key.
 
 Delivery itself cannot be read back from the window, so the reply says the
@@ -24,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import subprocess
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
@@ -55,27 +55,24 @@ def press(*keys: int) -> None:
         time.sleep(0.02)
 
 
-def _powershell(command: str, *args: str) -> str:
-    run = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command, *args],
-        capture_output=True, text=True, timeout=15,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return run.stdout
+def clipboard_text() -> Optional[str]:
+    from . import clipboard_win
 
-
-def clipboard_text() -> str:
-    return _powershell("Get-Clipboard -Raw")
+    return clipboard_win.get_text()
 
 
 def set_clipboard_file(path: str) -> None:
-    """The file itself on the clipboard, as Explorer's Copy puts it there."""
-    _powershell("Set-Clipboard -LiteralPath $args[0]", path)
+    """The file itself on the clipboard, as Explorer's Copy puts it there -
+    verified by reading it back (raises ClipboardError otherwise)."""
+    from . import clipboard_win
+
+    clipboard_win.set_files([path])
 
 
-def set_clipboard_text(text: str) -> None:
-    if text:
-        _powershell("Set-Clipboard -Value $args[0]", text)
+def set_clipboard_text(text: Optional[str]) -> None:
+    from . import clipboard_win
+
+    clipboard_win.restore_text(text)
 
 
 def _path_in(value: Any) -> str:
@@ -174,9 +171,15 @@ class WhatsAppDesktopSendFileTool(WhatsAppDesktopSendTool):
 
         saved = await asyncio.to_thread(self.read_clip)
         try:
+            # The file goes on the clipboard, read back and checked, BEFORE any
+            # key: if that fails, Ctrl+V would paste whatever was there before
+            # (on 2026-10-08 that was an API key) - so nothing is pressed.
+            try:
+                await asyncio.to_thread(self.put_file, str(path))
+            except Exception as e:
+                return ToolResult.failure(self.name, f"couldn't put {path.name} on the clipboard ({e}); nothing was pasted or sent")
             await asyncio.to_thread(self.keys, VK_CONTROL, VK_A)
             await asyncio.to_thread(self.keys, VK_BACK)
-            await asyncio.to_thread(self.put_file, str(path))
             if not self._in_front():
                 return ToolResult.failure(self.name, f"focus left WhatsApp - {path.name} NOT sent")
             await asyncio.to_thread(self.keys, VK_CONTROL, VK_V)
