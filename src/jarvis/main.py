@@ -492,21 +492,41 @@ class JARVIS:
             if ms is not None:
                 self.logger.info(f"Speech model {model.model_size!r} ready ({ms:.0f} ms to load)")
 
-    def _build_tts(self, openai_key: str, voice_config: dict):
+    def _build_tts(self, openai_key: str, voice_config: dict, choice: str = ""):
         """Kokoro (natural, local) by default; Windows voice and OpenAI as options.
 
         JARVIS_TTS=kokoro (default) | windows | openai | auto.
         - kokoro: neural voice, local, no key. Voice JARVIS_TTS_VOICE, default
           bm_lewis - the user's pick from played samples. Streams by sentence.
         - windows: WinRT voices, ~30 ms, robotic-sounding.
+        - elevenlabs: cloud voice (ELEVENLABS_API_KEY, JARVIS_ELEVENLABS_VOICE),
+          with the Kokoro/Windows engine speaking any utterance it cannot.
         - openai / auto: the cloud voice when a key is configured.
         A missing engine degrades to the next rather than leaving JARVIS mute.
         """
-        from .speech import kokoro_tts, local_tts
+        from .speech import elevenlabs_tts, kokoro_tts, local_tts
 
-        choice = os.environ.get("JARVIS_TTS", "kokoro").strip().lower()
+        choice = (choice or os.environ.get("JARVIS_TTS", "kokoro")).strip().lower()
         if choice == "local":
             choice = "windows"  # earlier name for the WinRT engine
+
+        if choice == "elevenlabs":
+            fallback = self._build_tts(openai_key, voice_config, choice="kokoro")
+            key = elevenlabs_tts.api_key()
+            if not elevenlabs_tts.key_looks_valid(key):
+                self.logger.warning(
+                    "JARVIS_TTS=elevenlabs but ELEVENLABS_API_KEY is missing or is the key ID "
+                    "(the secret key starts with sk_); using the local voice"
+                )
+                return fallback
+            engine = elevenlabs_tts.ElevenLabsTextToSpeech(
+                key,
+                voice_id=os.environ.get("JARVIS_ELEVENLABS_VOICE", ""),
+                model=os.environ.get("JARVIS_ELEVENLABS_MODEL", ""),
+                fallback=fallback,
+            )
+            self.logger.info(f"Voice: {engine.voice_name}")
+            return engine
 
         if choice == "kokoro" and kokoro_tts.available():
             try:
