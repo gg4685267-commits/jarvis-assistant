@@ -31,4 +31,10 @@ contextBridge.exposeInMainWorld('jarvisIsland', {
 
   /** Show the island if it was hidden - on "hey Jarvis" or a double clap. */
   reveal: () => ipcRenderer.invoke('island:reveal'),
+
+  /** Dragging: where the window is, move it, remember it, or put it back. */
+  getPosition: () => ipcRenderer.invoke('island:get-position'),
+  moveTo: (x, y) => ipcRenderer.invoke('island:move-to', Number(x), Number(y)),
+  savePosition: () => ipcRenderer.invoke('island:save-position'),
+  resetPosition: () => ipcRenderer.invoke('island:reset-position'),
 });

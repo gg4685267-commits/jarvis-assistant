@@ -31,9 +31,72 @@ body.island-body {
   overflow: hidden;
   cursor: pointer;
   /* Only compositor-friendly properties animate; layout changes are rare. */
+  position: relative;
+  transform: perspective(700px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
   transition:
     width 0.5s var(--spring),
-    border-radius 0.5s var(--spring);
+    border-radius 0.5s var(--spring),
+    transform 0.6s var(--spring),
+    opacity 0.18s ease,
+    box-shadow 0.3s ease;
+}
+
+/* Passing over: see through it; clicks still reach the app underneath. */
+.island.peek {
+  opacity: 0.35;
+}
+
+/* Rested on: it takes the mouse now. A thin glow says so. */
+.island.awake {
+  cursor: grab;
+  box-shadow:
+    0 6px 24px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(120, 200, 255, 0.35),
+    0 0 18px rgba(80, 170, 255, 0.25);
+}
+
+/* Held: lifts toward the viewer and leans into the direction of travel.
+   On release the base transition springs it back level. */
+.island.dragging {
+  cursor: grabbing;
+  transform: perspective(700px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y)) scale(1.05);
+  transition:
+    width 0.5s var(--spring),
+    border-radius 0.5s var(--spring),
+    transform 0.08s linear;
+  box-shadow:
+    0 18px 50px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(120, 200, 255, 0.5),
+    0 0 32px rgba(80, 170, 255, 0.45);
+}
+
+/* Touch: a ring of light spreads from the press. */
+.island .ripple {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(140, 210, 255, 0.7), rgba(140, 210, 255, 0) 70%);
+  transform: translate(-50%, -50%) scale(0);
+  animation: island-ripple 0.65s ease-out forwards;
+  pointer-events: none;
+}
+
+@keyframes island-ripple {
+  to {
+    transform: translate(-50%, -50%) scale(46);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .island,
+  .island.dragging {
+    transform: none;
+  }
+  .island .ripple {
+    display: none;
+  }
 }
 
 .island.busy {

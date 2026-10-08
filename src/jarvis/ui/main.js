@@ -18,6 +18,7 @@
 
 const { app, BrowserWindow, globalShortcut, screen, ipcMain } = require('electron');
 const path = require('path');
+const fs = require('fs');
 
 /** Vite dev server, or the built bundle when packaged. */
 const DEV_URL = process.env.JARVIS_HUD_URL || 'http://localhost:5173';
@@ -151,13 +152,36 @@ function setClickThrough(ignore) {
 }
 
 /** Top-centre of the primary display, flush with the top edge, under the camera. */
-function islandBounds() {
+function defaultIslandBounds() {
   const { bounds } = screen.getPrimaryDisplay();
   return {
     x: Math.round(bounds.x + (bounds.width - ISLAND_SIZE.width) / 2),
     y: bounds.y,
     ...ISLAND_SIZE,
   };
+}
+
+/** Where the user last dropped the island (userData/island.json). */
+const ISLAND_STATE = () => path.join(app.getPath('userData'), 'island.json');
+
+/** A saved spot is used only while some screen still shows most of it. */
+function onSomeScreen({ x, y }) {
+  const cx = x + ISLAND_SIZE.width / 2;
+  const cy = y + 40; // the pill sits at the top of the window
+  return screen.getAllDisplays().some(({ bounds: b }) =>
+    cx >= b.x && cx < b.x + b.width && cy >= b.y && cy < b.y + b.height);
+}
+
+function islandBounds() {
+  try {
+    const saved = JSON.parse(fs.readFileSync(ISLAND_STATE(), 'utf8'));
+    if (Number.isFinite(saved.x) && Number.isFinite(saved.y) && onSomeScreen(saved)) {
+      return { x: Math.round(saved.x), y: Math.round(saved.y), ...ISLAND_SIZE };
+    }
+  } catch (_) {
+    // no saved position yet
+  }
+  return defaultIslandBounds();
 }
 
 /**
@@ -306,6 +330,50 @@ ipcMain.handle('island:set-interactive', (event, value) => {
   if (!islandWindow || event.sender !== islandWindow.webContents) return false;
   islandWindow.setIgnoreMouseEvents(!value, { forward: true });
   return Boolean(value);
+});
+
+// Dragging: the renderer reports where the pointer went (screen DIPs); the
+// window follows. Only the island's own renderer may move it.
+const fromIsland = (event) => islandWindow && event.sender === islandWindow.webContents;
+
+ipcMain.handle('island:get-position', (event) => {
+  if (!fromIsland(event)) return null;
+  const [x, y] = islandWindow.getPosition();
+  return { x, y };
+});
+
+ipcMain.handle('island:move-to', (event, x, y) => {
+  if (!fromIsland(event) || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+  islandWindow.setPosition(Math.round(x), Math.round(y));
+  return true;
+});
+
+ipcMain.handle('island:save-position', (event) => {
+  if (!fromIsland(event)) return false;
+  const [x, y] = islandWindow.getPosition();
+  if (!onSomeScreen({ x, y })) {
+    const home = defaultIslandBounds();
+    islandWindow.setPosition(home.x, home.y);
+    return false;
+  }
+  try {
+    fs.writeFileSync(ISLAND_STATE(), JSON.stringify({ x, y }));
+  } catch (_) {
+    return false;
+  }
+  return true;
+});
+
+ipcMain.handle('island:reset-position', (event) => {
+  if (!fromIsland(event)) return false;
+  const home = defaultIslandBounds();
+  islandWindow.setPosition(home.x, home.y);
+  try {
+    fs.rmSync(ISLAND_STATE(), { force: true });
+  } catch (_) {
+    // nothing saved
+  }
+  return true;
 });
 
 // "Hey Jarvis" or a double clap: bring the island back if Ctrl+Shift+K hid it.

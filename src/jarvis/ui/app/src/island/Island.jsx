@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTelemetry } from '../useTelemetry';
 import { leftWing, loadTone, msToNextSecond, pushBounded, smooth, sparkPoints } from './math';
+import { useIslandPointer } from './usePointer';
 
 /**
  * The Dynamic Island: a black bar under the camera with three wings.
@@ -228,7 +229,8 @@ export function Island() {
               : 'idle';
   const shown = mode === 'active' ? turn.current : done;
   const wing = leftWing(status === 'live' ? glance : null);
-  const hover = (value) => window.jarvisIsland?.setInteractive(value);
+  const pointer = useIslandPointer(() => setPinned((p) => !p));
+  const { peek, awake, dragging, tilt, ripple } = pointer.state;
 
   const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const date = now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
@@ -237,13 +239,14 @@ export function Island() {
   return (
     <div className="island-stage">
       <div
-        className={`island ${mode}${mode === 'active' || mode === 'done' || mode === 'notice' || mode === 'locked' ? ' busy' : ''}${pinned ? ' pinned' : ''}`}
-        onMouseEnter={() => hover(true)}
-        onMouseLeave={() => hover(false)}
-        onClick={() => setPinned((p) => !p)}
+        className={`island ${mode}${mode === 'active' || mode === 'done' || mode === 'notice' || mode === 'locked' ? ' busy' : ''}${pinned ? ' pinned' : ''}${peek ? ' peek' : ''}${awake ? ' awake' : ''}${dragging ? ' dragging' : ''}`}
+        style={{ '--tilt-x': `${tilt.x}deg`, '--tilt-y': `${tilt.y}deg` }}
+        {...pointer.handlers}
+        title={awake && !dragging ? 'Drag to move. Double-click to put it back.' : undefined}
         role="status"
         aria-live="polite"
       >
+        {ripple && <span key={ripple.key} className="ripple" style={{ left: ripple.x, top: ripple.y }} />}
         <div className="island-row">
           <div className="wing left" title={wing.text}>
             <span className={`dot ${mode}`} />
