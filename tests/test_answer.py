@@ -178,3 +178,13 @@ def test_instructions_are_not_questions(request_text):
     from jarvis.planner.planner import is_question
 
     assert not is_question(request_text)
+
+
+def test_prompt_replies_in_the_users_language():
+    # Verified live on qwen3:4b-instruct: Hinglish -> Hinglish, Devanagari ->
+    # Hindi, broken English -> plain English answer, with no added translation.
+    from jarvis.tools.answer import SYSTEM_PROMPT
+
+    assert "Reply in the user's language" in SYSTEM_PROMPT
+    assert "no translation" in SYSTEM_PROMPT
+    assert "never" in SYSTEM_PROMPT and "correct the user's language" in SYSTEM_PROMPT
