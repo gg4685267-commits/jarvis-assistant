@@ -146,7 +146,7 @@ async def test_main_routes_through_action_engine(tmp_path):
 
     # The reply must report the executed step, not a conversational answer.
     assert "echoed ok" in reply.lower()
-    assert "1 steps done" in reply.lower()
+    assert "i ran 1 step" in reply.lower()
 
 
 @pytest.mark.asyncio
@@ -166,7 +166,9 @@ async def test_reply_does_not_claim_verification_it_did_not_do(tmp_path):
 
     assert task.steps[0].ok, "the step ran"
     assert not task.steps[0].verified, "but nothing confirmed it"
-    assert "none independently verifiable" in JARVIS._spoken_result(task)
+    reply = JARVIS._spoken_result(task)
+    assert not reply.startswith("Done"), "an unconfirmed run must not open with 'Done'"
+    assert "nothing independently confirms it" in reply
 
 
 # ---- 3. model router -------------------------------------------------------

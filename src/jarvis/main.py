@@ -1255,13 +1255,16 @@ class JARVIS:
             # Only claim verification for the steps a checker actually
             # confirmed; the rest ran without contradiction, which is a
             # weaker statement and is phrased as one.
+            # The opening word must match the evidence: "Done." on a run that
+            # nothing confirmed told the user it worked. (Blind-user study,
+            # arXiv 2609.00524: termination failures are a distinct category.)
             if verified == len(task.steps):
-                claim = f"All {verified} steps verified."
-            elif verified:
-                claim = f"{succeeded} steps done, {verified} verified."
-            else:
-                claim = f"{succeeded} steps done (none independently verifiable)."
-            return f"Done. {claim} {detail}".strip()
+                return f"Done. All {verified} steps verified. {detail}".strip()
+            if verified:
+                return (f"Partly verified: {succeeded} steps ran, {verified} confirmed. "
+                        f"{detail}").strip()
+            return (f"I ran {succeeded} step{'s' if succeeded != 1 else ''}, but nothing "
+                    f"independently confirms it. {detail}").strip()
 
         if task.status.value == "cancelled":
             return "Cancelled."
