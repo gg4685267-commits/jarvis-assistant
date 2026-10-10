@@ -236,6 +236,22 @@ def _keep_alive_value(raw: Any) -> Any:
         return text
 
 
+class ColibriProvider(LMStudioProvider):
+    """A colibri engine serving its OpenAI-compatible /v1 (the `coli` server).
+
+    colibri streams model weights from disk, so it is slower than Ollama and is
+    a *fallback for deep work*, not the fast path. (Speed on this laptop: measured
+    after the first run, not assumed.) It is only
+    registered when JARVIS_COLIBRI_BASE_URL is set, so nothing changes for
+    users who do not run it.
+    """
+
+    name = "colibri"
+
+    def __init__(self, base_url: str = "http://127.0.0.1:8000/v1", model: str = "qwen3.6-colibri"):
+        super().__init__(base_url=base_url, model=model)
+
+
 class OllamaProvider(LMStudioProvider):
     """Local models served by Ollama, through its OpenAI-compatible /v1.
 
@@ -954,6 +970,17 @@ def build_default_router(bus=None, config=None) -> ModelRouter:
         router.register(
             OllamaProvider(
                 **{k: ollama[k] for k in ("base_url", "model", "keep_alive") if k in ollama}
+            )
+        )
+
+    # colibri (opt-in): registered after Ollama, so it only serves when the
+    # faster local servers are down or the request asks for the deep tier.
+    colibri_url = os.environ.get("JARVIS_COLIBRI_BASE_URL", "").strip()
+    if colibri_url:
+        router.register(
+            ColibriProvider(
+                base_url=colibri_url,
+                model=os.environ.get("JARVIS_COLIBRI_MODEL", "qwen3.6-colibri").strip(),
             )
         )
 
