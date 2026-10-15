@@ -229,6 +229,19 @@ def create_app(
         """count/p50/p95/mean/max per span, straight from the tracker."""
         return JSONResponse({"spans": latency.summary()})
 
+    @app.get("/api/stack")
+    async def stack() -> JSONResponse:
+        """The Stack panel: vault, Hermes, REA and colibri. Metadata only."""
+        from .stack import collect_stack
+
+        try:
+            # File and network probes: off the event loop, so a slow disk or a
+            # dead local server cannot stall the telemetry socket.
+            return JSONResponse(await asyncio.to_thread(collect_stack))
+        except Exception as e:
+            logger.debug(f"stack panel unavailable: {e}")
+            return JSONResponse({"ok": False, "reason": str(e)})
+
     @app.get("/api/phone")
     async def phone() -> JSONResponse:
         """§26's phone panel: connection, permissions, context, last action.

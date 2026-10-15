@@ -8,6 +8,7 @@ import {
   Panel,
   Spectrum,
   SpansPanel,
+  StackPanel,
   VitalsPanel,
 } from './Panels';
 import { useTelemetry } from './useTelemetry';
@@ -84,6 +85,7 @@ export default function App() {
   const vitals = usePolled('/api/vitals', 2000);
   const windows = usePolled('/api/windows', 5000);
   const latency = usePolled('/api/latency', 2000);
+  const stackStatus = usePolled('/api/stack', 5000);
   const fps = useFps();
   const now = useClock();
 
@@ -203,6 +205,7 @@ export default function App() {
 
         <div className="col col-right">
           <VitalsPanel vitals={v} />
+          <StackPanel stack={stackStatus.data} />
           <AttentionPanel windows={windows.data} />
         </div>
       </main>

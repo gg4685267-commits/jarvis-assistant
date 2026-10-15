@@ -201,3 +201,61 @@ export function Spectrum({ cores = [] }) {
     </div>
   );
 }
+
+/**
+ * The agent stack at a glance: the Obsidian vault (shared memory), Hermes
+ * (orchestrator), REA (reverse-engineering tools) and colibri (local model).
+ * Metadata only - note names and on/off flags, never note contents.
+ */
+export function StackPanel({ stack }) {
+  if (!stack || !stack.ok) {
+    return (
+      <Panel title="STACK" meta="offline">
+        <p className="empty">Stack status is unavailable.</p>
+      </Panel>
+    );
+  }
+  const { vault, hermes, rea, colibri } = stack;
+  const reaReady = rea.jdk && rea.ghidra && rea.jadx;
+  const reaParts = [rea.ghidra && 'ghidra', rea.jadx && 'jadx'].filter(Boolean).join(' · ');
+  const hermesServers = hermes.mcp_servers || [];
+
+  return (
+    <Panel title="STACK" meta={`${hermesServers.length} tools linked`}>
+      <div className="stack-row">
+        <span className="stack-key">VAULT</span>
+        <span className={`stack-val ${vault.exists ? 'on' : 'off'}`}>
+          {vault.exists ? `${vault.notes} ${vault.notes === 1 ? 'note' : 'notes'}` : 'missing'}
+        </span>
+      </div>
+      <div className="stack-row">
+        <span className="stack-key">HERMES</span>
+        <span className={`stack-val ${hermes.installed ? 'on' : 'off'}`}>
+          {hermes.installed ? hermesServers.join(' · ') || 'no tools' : 'not installed'}
+        </span>
+      </div>
+      <div className="stack-row">
+        <span className="stack-key">REA</span>
+        <span className={`stack-val ${reaReady ? 'on' : reaParts ? 'warn' : 'off'}`}>
+          {reaParts || 'no engines'}
+        </span>
+      </div>
+      <div className="stack-row">
+        <span className="stack-key">COLIBRI</span>
+        <span className={`stack-val ${colibri.up ? 'on' : colibri.configured ? 'warn' : 'off'}`}>
+          {colibri.up ? 'serving' : colibri.configured ? 'down' : 'not linked'}
+        </span>
+      </div>
+      {vault.recent?.length ? (
+        <ul className="log stack-notes">
+          {vault.recent.map((note) => (
+            <li key={`${note.folder}/${note.name}`}>
+              <span className="log-phase">{note.folder || 'root'}</span>
+              <span className="log-intent truncate" title={note.name}>{note.name}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </Panel>
+  );
+}
