@@ -112,8 +112,10 @@ def all_tools(
     tools.append(PlayMusicTool())
     from .whatsapp_file import WhatsAppDesktopSendFileTool
 
+    from .hermes_delegate import HermesDelegateTool
+
     tools += [AskAITool(), RunMacroTool(), WhatsAppDesktopSendTool(), WhatsAppDesktopSendFileTool(),
-              WebSearchTool(), DeviceControlTool()]
+              WebSearchTool(), DeviceControlTool(), HermesDelegateTool()]
     if include_browser:
         # App skills ride on the same browser session.
         tools += browser_tools(browser_session) + app_tools(browser_session)
